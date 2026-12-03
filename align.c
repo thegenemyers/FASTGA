@@ -6663,6 +6663,20 @@ static inline int rsnake(char *a, char *b)
   return (i);
 }
 
+//  Return pos, or the index of the first terminator (4) in s[*scan..pos-1] if there is one.
+//    *scan is how far s is known to be terminator-free, so each position is examined at
+//    most once.  Gap_Improver uses it so that no diagonal is advanced past the end of a
+//    sequence: snake() would otherwise compare whatever lies beyond the terminator.
+
+static inline int term_bound(char *s, int *scan, int pos)
+{ int i;
+
+  for (i = *scan; i < pos && s[i] != 4; i++)
+    ;
+  *scan = i;
+  return (i < pos ? i : pos);
+}
+
 #ifdef BOX_STATS
 
 static int   MaxBxArea;
@@ -6723,6 +6737,7 @@ int Gap_Improver(Alignment *aln, Work_Data *ework)
   int   *t, T;
   int    Fpos, Lpos, Fdag, Hamm, Gaps, Diag;
   int    passes, cdiff;
+  int    ascan, bscan;
  
   A = aln->aseq-1;
   B = aln->bseq-1;
@@ -6856,6 +6871,9 @@ int Gap_Improver(Alignment *aln, Work_Data *ework)
 #endif
             }
 
+          ascan = Fpos;
+          bscan = Fpos-Fdag;
+
           f = F;
           *f++ = p = Fpos + snake(A+Fpos,B+(Fpos-Fdag));
           for (m = Fdag-1; m >= d; m--)
@@ -6917,6 +6935,8 @@ int Gap_Improver(Alignment *aln, Work_Data *ework)
                           *g = u;
                         }
                     }
+                  p = term_bound(A,&ascan,p);
+                  p = term_bound(B,&bscan,p-m) + m;
                   *f++ = p += snake(A+p,B+(p-m));
                 }
               passes += 1;
@@ -7009,6 +7029,9 @@ int Gap_Improver(Alignment *aln, Work_Data *ework)
 #endif
             }
 
+          ascan = Fpos+Fdag;
+          bscan = Fpos;
+
           f = F;
           *f++ = p = Fpos + snake(A+(Fpos+Fdag),B+Fpos);
           for (m = Fdag+1; m <= d; m++)
@@ -7070,6 +7093,8 @@ int Gap_Improver(Alignment *aln, Work_Data *ework)
                           *g = u;
                         }
                     }
+                  p = term_bound(B,&bscan,p);
+                  p = term_bound(A,&ascan,m+p) - m;
                   *f++ = p += snake(A+(m+p),B+p);
                 }
               passes += 1;

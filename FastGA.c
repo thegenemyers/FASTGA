@@ -4410,25 +4410,34 @@ static void pair_sort_search(GDB *gdb1, GDB *gdb2)
     Clean_Exit(1);
 }
 
-static void short_GDB_fix(GDB *gdb)
+//  GIXmake pads a GDB with fewer contigs than its -T to that many contigs, and the .gix sort
+//    permutation covers them.  Pad to the index's contig count nctg, not to this run's -T: a -T
+//    larger than GIXmake's (always the case past 32 threads) read the permutation past its end.
+
+static void short_GDB_fix(GDB *gdb, int nctg, char *root)
 { int i;
 
-  if (gdb->ncontig >= NTHREADS)
+  if (gdb->ncontig > nctg)
+    { fprintf(stderr,"%s: %s.gix indexes %d contigs but %s has %d, rebuild the index\n",
+                     Prog_Name,root,nctg,root,gdb->ncontig);
+      Clean_Exit(1);
+    }
+  if (gdb->ncontig == nctg)
     return;
 
   //  Add additional conitgs of length KMER that are the first bit of the 0th read/contig
   //    Mark as "fake" with -1 in origin field.
 
-  gdb->contigs = Realloc(gdb->contigs,sizeof(GDB_CONTIG)*NTHREADS,"Reallocating GDB contig vector");
-  for (i = gdb->ncontig; i < NTHREADS; i++)
+  gdb->contigs = Realloc(gdb->contigs,sizeof(GDB_CONTIG)*nctg,"Reallocating GDB contig vector");
+  for (i = gdb->ncontig; i < nctg; i++)
     { gdb->contigs[i] = gdb->contigs[0];
       gdb->contigs[i].clen = KMER;
       gdb->contigs[i].boff = -1;
     }
-  gdb->seqtot += (NTHREADS-gdb->ncontig)*KMER;
+  gdb->seqtot += (nctg-gdb->ncontig)*KMER;
   if (gdb->maxctg < KMER)
     gdb->maxctg = KMER;
-  gdb->ncontig = NTHREADS;
+  gdb->ncontig = nctg;
 }
 
 int main(int argc, char *argv[])
@@ -4926,7 +4935,7 @@ int main(int argc, char *argv[])
 
     if (Read_GDB(gdb1,Catenate(PATH1,"/",ROOT1,GEXTN1)) < 0)
       Clean_Exit(1);
-    short_GDB_fix(gdb1);
+    short_GDB_fix(gdb1,P1->nctg,ROOT1);
 
     if (SELF)
       gdb2 = gdb1;
@@ -4940,7 +4949,18 @@ int main(int argc, char *argv[])
 
         if (Read_GDB(gdb2,Catenate(PATH2,"/",ROOT2,GEXTN2)) < 0)
           Clean_Exit(1);
-        short_GDB_fix(gdb2);
+        short_GDB_fix(gdb2,P2->nctg,ROOT2);
+      }
+
+    //  Every thread needs a contig of each genome (hence the padding): use at most as many
+    //    threads as the smaller padded GDB has contigs.
+
+    if (gdb1->ncontig < NTHREADS || gdb2->ncontig < NTHREADS)
+      { int n = (gdb1->ncontig < gdb2->ncontig) ? gdb1->ncontig : gdb2->ncontig;
+        if (VERBOSE)
+          fprintf(stderr,"\n  Using %d threads instead of %d: the genome indices have %d contigs\n",
+                         n,NTHREADS,n);
+        NTHREADS = n;
       }
   }
 

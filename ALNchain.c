@@ -354,24 +354,30 @@ static int partition5(AlnNode *nodes, int *order, int low, int high,
   return ((low + high) / 2);
 }
 
-// place k at the right position
-// positions lower than k has smaller values
-// positions higher than k has larger values
-static int partition(AlnNode *nodes, int *order, int low, int high, int k, 
-  int64 (*position)(AlnNode *))
-{ int i, j;
-  int64 p;
+// three-way partition around the value at k: on return order[low..*lt-1] < p,
+// order[*lt..*gt] == p and order[*gt+1..high] > p. Grouping the keys equal to the
+// pivot keeps quickSelect linear when many nodes share a position; a two-way
+// partition peels off one equal key per round, and with the median-of-medians
+// recursion that becomes super-polynomial (a long run of equal end positions)
+static void partition(AlnNode *nodes, int *order, int low, int high, int k,
+  int64 (*position)(AlnNode *), int *lt, int *gt)
+{ int i, l, g;
+  int64 p, v;
   p = position(nodes + order[k]);
-  swap(order+k, order+high);
+  l = low;
+  g = high;
   i = low;
-  for (j = low; j < high; j++)
-    { if (position(nodes + order[j]) <= p)
-        { swap(order+i, order+j);
-          i++;
-        }
+  while (i <= g)
+    { v = position(nodes + order[i]);
+      if (v < p)
+        swap(order+(l++), order+(i++));
+      else if (v > p)
+        swap(order+i, order+(g--));
+      else
+        i++;
     }
-  swap(order+i, order+high);
-  return (i);
+  *lt = l;
+  *gt = g;
 }
 
 static int quickSelect(AlnNode *nodes, int *order, int low, int high, int k, 
@@ -409,15 +415,15 @@ static int selectPivot(AlnNode *nodes, int *order, int low, int high,
 // partition by median
 static int quickSelect(AlnNode *nodes, int *order, int low, int high, int k, 
   int64 (*position)(AlnNode *))
-{ int i;
+{ int i, lt, gt;
   i = selectPivot(nodes, order, low, high, position);
-  i = partition(nodes, order, low, high, i, position);
-  if (i == k)
-    return (k);
-  else if (i > k)
-    return (quickSelect(nodes, order, low, i - 1, k, position));
+  partition(nodes, order, low, high, i, position, &lt, &gt);
+  if (k < lt)
+    return (quickSelect(nodes, order, low, lt - 1, k, position));
+  else if (k > gt)
+    return (quickSelect(nodes, order, gt + 1, high, k, position));
   else
-    return (quickSelect(nodes, order, i + 1, high, k, position));
+    return (k);
 }
 
 static AlnNode *buildKDTree(AlnNode *nodes, int *order, int low, int high, int depth)

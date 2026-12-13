@@ -753,7 +753,7 @@ static char *read_line(void *input, char *name, Line_Bundle *lb)
     }
 
   len = strlen(buffer);
-  while (buffer[len-1] != '\n')
+  while (len > 0 && buffer[len-1] != '\n' && !feof(input))
     { bmax = ((int) (1.4*bmax)) + 100;
       buffer = (char *) realloc(buffer,bmax);
       if (buffer == NULL)
@@ -761,17 +761,16 @@ static char *read_line(void *input, char *name, Line_Bundle *lb)
           exit (1);
         }
       if (fgets(buffer+len,bmax-len,input) == NULL)
-        { if (feof(input))
-            fprintf(stderr,"%s: Last line of file %s does not end with new-line\n",
-                           Prog_Name,name);
-          else
-            fprintf(stderr,"%s: Could not read next line of file %s (offset %lld)\n",
-                           Prog_Name,name,(int64) ftello(input));
+        { if (feof(input))      //  last line without new-line: accept it as is
+            break;
+          fprintf(stderr,"%s: Could not read next line of file %s (offset %lld)\n",
+                         Prog_Name,name,(int64) ftello(input));
           exit (1);
         }
       len += strlen(buffer+len);
     }
-  buffer[--len] = '\0';
+  if (len > 0 && buffer[len-1] == '\n')
+    buffer[--len] = '\0';
 
   lb->bmax   = bmax;
   lb->buffer = buffer;
@@ -802,7 +801,7 @@ static int *getSequenceIndex(char *seqFile, int NSCAFF, char *HEADER, GDB* GDB)
 { if (!seqFile) return (getFullSequenceIndex(NSCAFF, HEADER, GDB));
   
   int s, index;
-  Line_Bundle _lb, *lb = &_lb;
+  Line_Bundle _lb = { NULL, 0 }, *lb = &_lb;   //  initialised: cleanup may run before the first read
   char *sptr, *eptr;
   Hash_Table *shash = NULL;
   int *seqIdx = NULL;
@@ -835,7 +834,11 @@ static int *getSequenceIndex(char *seqFile, int NSCAFF, char *HEADER, GDB* GDB)
   s = 0;
   lb->bmax = 0;
   while ((sptr = read_line(sFile, seqFile, lb)) != NULL)
-    { for (eptr = sptr; *eptr != '\0'; eptr++)
+    { while (isspace(*sptr))
+        sptr++;
+      if (*sptr == '\0' || *sptr == '#')     //  blank line or comment
+        continue;
+      for (eptr = sptr; *eptr != '\0'; eptr++)
         if (isspace(*eptr))
           break;
       *eptr = '\0';
@@ -1774,14 +1777,20 @@ static int64 rangeSetsTotal(RangeSet *sets, int n)
   return (t);
 }
 
-static void printCoverage(char *name, RangeSet *u, RangeSet *d, int nscaf,
-                          GDB_CONTIG *contigs, int ncontig)
-{ int64 acgt, cov, dup;
+static int64 selectedLength(int *seqIdx, GDB_CONTIG *contigs, int ncontig)
+{ int64 acgt;
   int   i;
 
   acgt = 0;
   for (i = 0; i < ncontig; i++)
-    acgt += contigs[i].clen;
+    if (seqIdx[contigs[i].scaf])
+      acgt += contigs[i].clen;
+  return (acgt);
+}
+
+static void printCoverage(char *name, RangeSet *u, RangeSet *d, int nscaf, int64 acgt)
+{ int64 cov, dup;
+
   cov = rangeSetsTotal(u, nscaf);
   dup = rangeSetsTotal(d, nscaf);
   fprintf(stderr, "%s: %s-genome:  %12lld non-N bases\n", Prog_Name, name, acgt);
@@ -1817,6 +1826,8 @@ int main(int argc, char *argv[])
   char     *bRefile     = NULL;
   char     *outfile     = NULL;
   char     *sFileOut    = NULL;
+  int64     acgtA       = 0;
+  int64     acgtB       = 0;
 
   ARRAY(uint64) _INDEX, *INDEX = &_INDEX;
   ARRAY_INIT(INDEX);
@@ -2060,6 +2071,8 @@ int main(int argc, char *argv[])
       { fprintf(stderr,"%s: failed to create sequence index files\n",Prog_Name);
         exit (1);
       }
+    acgtA = selectedLength(aRefIdx, ACONTIG, NACONTIG);   //  non-N bp of listed sequences
+    acgtB = selectedLength(bRefIdx, BCONTIG, NBCONTIG);
   }
 
   //  Get field sizes
@@ -2793,8 +2806,8 @@ int main(int argc, char *argv[])
     fprintf(stderr,"%s:     total size: %lld\n",Prog_Name,totalLen/2);
     fprintf(stderr,"%s:     mean diffs: %.3f%%\n",Prog_Name,meanDiff*100.0);
 
-    printCoverage("A", covUA, covDA, NASCAFF, ACONTIG, NACONTIG);
-    printCoverage("B", covUB, covDB, NBSCAFF, BCONTIG, NBCONTIG);
+    printCoverage("A", covUA, covDA, NASCAFF, acgtA);
+    printCoverage("B", covUB, covDB, NBSCAFF, acgtB);
     freeRangeSets(covUA, NASCAFF);
     freeRangeSets(covDA, NASCAFF);
     freeRangeSets(covUB, NBSCAFF);

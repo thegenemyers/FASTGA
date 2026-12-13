@@ -49,7 +49,7 @@
 static char *Usage[] = 
   { "[-vGn] [-g<int(10000)[,<float(0.1)>]>] [-p<float(0.1)>] [-z<float(0.1)>]",
     "[-c<float(0.3)>] [-m<int(10000)>] [-f<float(0.05)>] [-C<float(0.3)>]", 
-    "[-M<int(50000)>] [-D<float(2.0)>] [-R<ref:path>] [-Q<qry:path>]",
+    "[-M<int(50000)>] [-D<float(2.0)>] [-E<float(0.9)>] [-R<ref:path>] [-Q<qry:path>]",
     "[-S:<sort:path>] [-a<float(0.2)>] [-x<float(0.5)>] [-s<float(0.5)>]",
     "[-T<int(8)>] [-o<output:path>[.1aln]] <alignments:path>[.1aln]"
   };
@@ -106,6 +106,7 @@ typedef struct AlnNode
     int64 abpos, aepos;
     int64 bbpos, bepos;
     int64  alen;
+    int64  smax;      // largest alen in the subtree rooted here (KD-tree)
     uint32 clen:30, type:2;
     uint32 which;
     double score;
@@ -438,6 +439,11 @@ static AlnNode *buildKDTree(AlnNode *nodes, int *order, int low, int high, int d
   root = nodes + order[i];
   root->L = buildKDTree(nodes, order, low, i - 1, depth + 1);
   root->R = buildKDTree(nodes, order, i + 1, high, depth + 1);
+  root->smax = root->alen;
+  if (root->L != NULL && root->L->smax > root->smax)
+    root->smax = root->L->smax;
+  if (root->R != NULL && root->R->smax > root->smax)
+    root->smax = root->R->smax;
  
   return (root);
 }
@@ -478,19 +484,36 @@ static void buildKDTreeChain(AlnNode *root, AlnNode *query, int maxGapSize,
       ovl[0] <= maxGap && ovl[1] <= maxGap) {
       score = root->score + query->alen
           - (gap[0] + gap[1] + ovl[0] + ovl[1]) * gapPenalty;
-      if (score > query->score) {
+      //  equal scores: prefer the predecessor with the smaller index, so the result
+      //    does not depend on the order in which the KD-tree is searched
+      if (score > query->score ||
+          (score == query->score && query->next != NULL && root->which < query->next->which)) {
           query->next  = root;
           query->clen  = root->clen + 1;
           query->score = score;
       }
   }
 
+  //  prune each subtree with the largest gap any of its nodes could allow:
+  //    the limit depends on max(node alen, query alen), so use the subtree's largest alen
   rpos = EPFUNCS[axis](root);
   qpos = BPFUNCS[axis](query);
-  if (qpos - maxGap <= rpos)
-      buildKDTreeChain(root->L, query, maxGapSize, maxGapFrac, gapPenalty, depth + 1);
-  if (qpos + maxGap >= rpos)
-      buildKDTreeChain(root->R, query, maxGapSize, maxGapFrac, gapPenalty, depth + 1);
+  if (root->L != NULL)
+    { alen = root->L->smax;
+      if (query->alen > alen) alen = query->alen;
+      maxGap = (int64) ((double) alen * maxGapFrac + .499);
+      if (maxGap < maxGapSize) maxGap = maxGapSize;
+      if (qpos - maxGap <= rpos)
+        buildKDTreeChain(root->L, query, maxGapSize, maxGapFrac, gapPenalty, depth + 1);
+    }
+  if (root->R != NULL)
+    { alen = root->R->smax;
+      if (query->alen > alen) alen = query->alen;
+      maxGap = (int64) ((double) alen * maxGapFrac + .499);
+      if (maxGap < maxGapSize) maxGap = maxGapSize;
+      if (qpos + maxGap >= rpos)
+        buildKDTreeChain(root->R, query, maxGapSize, maxGapFrac, gapPenalty, depth + 1);
+    }
 }
 
 static void backtrackChain(AlnNode *node, double maxZDrop, double gapPenalty)
@@ -1415,6 +1438,20 @@ static double addKeptCoverage(ScafPair *pairs, int64 npair, RangeSet *setA, Rang
   return (tlen > 0 ? tdif / tlen : 0.);
 }
 
+//  Sequence covered by all chains currently kept (selected pairs and rescued chains)
+
+static void addAllKeptCoverage(RangeSet *setA, RangeSet *setB)
+{ ALIGN *aln;
+  int64  i;
+
+  for (i = 0; i < NALIGN; i++)
+    if (ALIGNS[i].top)
+      for (aln = ALIGNS + i; aln != NULL; aln = aln->next)
+        { rsAdd(setA + aln->aread, aln->abpos, aln->aepos);
+          rsAdd(setB + aln->bread, aln->bbpos, aln->bepos);
+        }
+}
+
 typedef struct
   { ALIGN *head;
     int64  size;
@@ -1589,6 +1626,117 @@ static int64 gapFill(ScafPair *pairs, int64 npair, RangeSet *setA, RangeSet *set
   return (nres);
 }
 
+//  Alignment-level exclusivity after global one-to-one chaining
+//    Kept alignments are ranked by the score of their chain, then by size; an alignment
+//    is dropped if at least exclFrac of its span on A or on B is already claimed by a
+//    higher-ranked alignment anywhere in the genome. This removes redundant copies
+//    (contained alignments, duplicated loci) left inside or between selected pairs.
+//    Chains are relinked so that their surviving members stay grouped.
+
+typedef struct
+  { ALIGN *aln;
+    double cscore;
+  } AlnRank;
+
+static int alnRankOrder(const void *a, const void *b)
+{ AlnRank *x = (AlnRank *) a;
+  AlnRank *y = (AlnRank *) b;
+
+  if (x->cscore != y->cscore)
+    return ((x->cscore < y->cscore) - (x->cscore > y->cscore));
+  if (x->aln->mlen != y->aln->mlen)
+    return ((x->aln->mlen < y->aln->mlen) - (x->aln->mlen > y->aln->mlen));
+  return ((x->aln->which > y->aln->which) - (x->aln->which < y->aln->which));
+}
+
+static int64 exclusiveFilter(double exclFrac, int64 *dropsize)
+{ AlnRank  *rank;
+  ALIGN   **heads, *aln, *nxt, *first, *prev;
+  RangeSet *setA, *setB;
+  char     *drop;
+  int64     i, n, nh, nd, bd, la, lb;
+
+  nh = n = 0;
+  for (i = 0; i < NALIGN; i++)
+    if (ALIGNS[i].top)
+      { nh += 1;
+        for (aln = ALIGNS + i; aln != NULL; aln = aln->next)
+          n += 1;
+      }
+  *dropsize = 0;
+  if (n == 0)
+    return (0);
+
+  rank  = (AlnRank *) Malloc(sizeof(AlnRank) * n, "Exclusivity ranks");
+  heads = (ALIGN **) Malloc(sizeof(ALIGN *) * nh, "Exclusivity heads");
+  drop  = (char *) Malloc(NALIGN, "Exclusivity flags");
+  if (rank == NULL || heads == NULL || drop == NULL)
+    exit (1);
+  memset(drop, 0, NALIGN);
+
+  nh = n = 0;
+  for (i = 0; i < NALIGN; i++)
+    if (ALIGNS[i].top)
+      { heads[nh++] = ALIGNS + i;
+        for (aln = ALIGNS + i; aln != NULL; aln = aln->next)
+          { rank[n].aln    = aln;
+            rank[n].cscore = ALIGNS[i].score;
+            n += 1;
+          }
+      }
+  qsort(rank, n, sizeof(AlnRank), alnRankOrder);
+
+  setA = newRangeSets(NASCAFF);
+  setB = newRangeSets(NBSCAFF);
+  nd = bd = 0;
+  for (i = 0; i < n; i++)
+    { aln = rank[i].aln;
+      la  = aln->aepos - aln->abpos;
+      lb  = aln->bepos - aln->bbpos;
+      if (la > 0 && lb > 0 &&
+          (rsOverlap(setA + aln->aread, aln->abpos, aln->aepos) >= exclFrac * la ||
+           rsOverlap(setB + aln->bread, aln->bbpos, aln->bepos) >= exclFrac * lb))
+        { drop[aln - ALIGNS] = 1;
+          nd += 1;
+          bd += aln->mlen;
+          continue;
+        }
+      rsAdd(setA + aln->aread, aln->abpos, aln->aepos);
+      rsAdd(setB + aln->bread, aln->bbpos, aln->bepos);
+    }
+  freeRangeSets(setA, NASCAFF);
+  freeRangeSets(setB, NBSCAFF);
+
+  //  relink chains without the dropped members; first survivor becomes the head
+  for (i = 0; i < nh; i++)
+    { aln = heads[i];
+      aln->top = 0;
+      first = prev = NULL;
+      for ( ; aln != NULL; aln = nxt)
+        { nxt = aln->next;
+          if (drop[aln - ALIGNS])
+            continue;
+          if (first == NULL)
+            first = aln;
+          else
+            prev->next = aln;
+          prev = aln;
+        }
+      if (first != NULL)
+        { prev->next   = NULL;
+          first->top   = 1;
+          first->score = heads[i]->score;
+        }
+    }
+
+  free(rank);
+  free(heads);
+  free(drop);
+
+  *dropsize = bd / 2;
+  return (nd);
+}
+
 int main(int argc, char *argv[])
 { char     *CommandLine;
 
@@ -1603,6 +1751,7 @@ int main(int argc, char *argv[])
   double    maxGlobOvl  = .3;
   int       minRescue   = 50000;
   double    maxDivRatio = 2.;
+  double    exclFrac    = .9;
   double    alnFracCut  = -1.;  // default set later
   double    minAlnFrac  = .2;
   double    minSpnFrac  = .5;
@@ -1674,6 +1823,9 @@ int main(int argc, char *argv[])
             break;
           case 'C':
             ARG_REAL(maxGlobOvl)
+            break;
+          case 'E':
+            ARG_REAL(exclFrac)
             break;
           case 'D':
             ARG_REAL(maxDivRatio)
@@ -1754,7 +1906,9 @@ int main(int argc, char *argv[])
         fprintf(stderr,"        -C: maximum overlap fraction for global scaffold pair selection\n");
         fprintf(stderr,"        -M: minimum size of chains rescued from unselected pairs (0 = off)\n");
         fprintf(stderr,"        -D: maximum divergence of a rescued chain relative to the mean\n");
+        fprintf(stderr,"        -E: drop an alignment if this fraction of it is covered\n");
         fprintf(stderr,"        -n: no gap-filling rescue after global chaining\n");
+        fprintf(stderr,"\n");
         fprintf(stderr,"      -S: sort queries by mapping positions on references\n");
         fprintf(stderr,"        -a: minimum fraction of alignment coverage\n");
         fprintf(stderr,"        -x: minimum fraction of alignment spanning\n");
@@ -2452,9 +2606,8 @@ int main(int argc, char *argv[])
           fprintf(stderr,"%s:     mean diffs: %.3f%%\n",Prog_Name,meanDiff*100.0);
         }
       
-      // rescue chains of unselected pairs on still unassigned sequence (not with -S),
-      //   then gap-fill collinear, unassigned alignments in selected pairs
-      if (npair > 0 && (gapFilling || (minRescue > 0 && !sortQuery)))
+      // 1. rescue chains of unselected pairs on still unassigned sequence (not with -S)
+      if (npair > 0 && minRescue > 0 && !sortQuery)
         { RangeSet *setA, *setB;
           int64     nres, bres;
           double    keptDiff;
@@ -2462,17 +2615,34 @@ int main(int argc, char *argv[])
           setA = newRangeSets(NASCAFF);
           setB = newRangeSets(NBSCAFF);
           keptDiff = addKeptCoverage(pairs, npair, setA, setB);
-          if (minRescue > 0 && !sortQuery)
-            { nres = chainRescue(rejHeads->a, (int64) rejHeads->n, setA, setB, minRescue,
-                                 maxDivRatio * keptDiff, &bres);
-              fprintf(stderr,"%s: rescued %lld chains from unselected pairs\n",Prog_Name,nres);
-              fprintf(stderr,"%s:     total size: %lld\n",Prog_Name,bres);
-            }
-          if (gapFilling)
-            { nres = gapFill(pairs, npair, setA, setB, &bres);
-              fprintf(stderr,"%s: gap-filled %lld alignments\n",Prog_Name,nres);
-              fprintf(stderr,"%s:     total size: %lld\n",Prog_Name,bres);
-            }
+          nres = chainRescue(rejHeads->a, (int64) rejHeads->n, setA, setB, minRescue,
+                             maxDivRatio * keptDiff, &bres);
+          fprintf(stderr,"%s: rescued %lld chains from unselected pairs\n",Prog_Name,nres);
+          fprintf(stderr,"%s:     total size: %lld\n",Prog_Name,bres);
+          freeRangeSets(setA, NASCAFF);
+          freeRangeSets(setB, NBSCAFF);
+        }
+
+      // 2. alignment-level exclusivity: drop redundant copies
+      if (exclFrac > 0.)
+        { int64 nd, bd;
+
+          nd = exclusiveFilter(exclFrac, &bd);
+          fprintf(stderr,"%s: exclusivity dropped %lld alignments\n",Prog_Name,nd);
+          fprintf(stderr,"%s:     total size: %lld\n",Prog_Name,bd);
+        }
+
+      // 3. gap-fill collinear, unassigned alignments in selected pairs
+      if (npair > 0 && gapFilling)
+        { RangeSet *setA, *setB;
+          int64     nres, bres;
+
+          setA = newRangeSets(NASCAFF);
+          setB = newRangeSets(NBSCAFF);
+          addAllKeptCoverage(setA, setB);
+          nres = gapFill(pairs, npair, setA, setB, &bres);
+          fprintf(stderr,"%s: gap-filled %lld alignments\n",Prog_Name,nres);
+          fprintf(stderr,"%s:     total size: %lld\n",Prog_Name,bres);
           freeRangeSets(setA, NASCAFF);
           freeRangeSets(setB, NBSCAFF);
         }

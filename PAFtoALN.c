@@ -141,7 +141,7 @@ typedef struct
 
   //  if apos or bpos < 0 then off the matrix, if next command is an indel then also
   //     want to skip as these are part of the gap between alignments.
-  //  cigarPrefix moves the cursor C forward until both apos and bpos > 0 and the
+  //  cigarPrefix moves the cursor C forward until both apos and bpos >= 0 and the
   //     next command is a diagonal one.
 
 static void cigarPrefix(Cigar_Position *C)
@@ -163,7 +163,7 @@ static void cigarPrefix(Cigar_Position *C)
       { case 5:
         case 4:
         case 3:
-          if (apos >= 0 && bpos > 0)
+          if (apos >= 0 && bpos >= 0)
             goto found;
           if (apos < 0 && apos + len >= 0)
             { len  += apos;
@@ -698,13 +698,13 @@ void *gen_1aln(void *args)
                 { C->bpos -= CONTIG2[ovl->bread].sbeg+CONTIG2[ovl->bread].clen;
                   ovl->bread -= 1;
                   C->bpos += CONTIG2[ovl->bread].sbeg+CONTIG2[ovl->bread].clen;
-                  bend = CONTIG1[ovl->bread].clen;
+                  bend = CONTIG2[ovl->bread].clen;
                 }
               else
                 { C->bpos += CONTIG2[ovl->bread].sbeg;
                   ovl->bread += 1;
                   C->bpos -= CONTIG2[ovl->bread].sbeg;
-                  bend = CONTIG1[ovl->bread].clen;
+                  bend = CONTIG2[ovl->bread].clen;
                 }
             }
 

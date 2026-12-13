@@ -1737,6 +1737,58 @@ static int64 exclusiveFilter(double exclFrac, int64 *dropsize)
   return (nd);
 }
 
+//  Coverage statistics of the output: bases of each genome covered by at least one
+//    alignment (total) and by exactly one (unique), relative to its non-N sequence.
+//    u holds the union of the alignments seen so far, d the bases covered twice or more.
+
+static void coverageAdd(RangeSet *u, RangeSet *d, int64 x, int64 y)
+{ int   lo, hi, mid;
+  int64 b, e;
+
+  lo = 0;
+  hi = u->n;
+  while (lo < hi)
+    { mid = (lo + hi) / 2;
+      if (u->a[mid].end <= x)
+        lo = mid + 1;
+      else
+        hi = mid;
+    }
+  for ( ; lo < u->n && u->a[lo].beg < y; lo++)
+    { b = (u->a[lo].beg > x ? u->a[lo].beg : x);
+      e = (u->a[lo].end < y ? u->a[lo].end : y);
+      if (e > b)
+        rsAdd(d, b, e);
+    }
+  rsAdd(u, x, y);
+}
+
+static int64 rangeSetsTotal(RangeSet *sets, int n)
+{ int   i, j;
+  int64 t;
+
+  t = 0;
+  for (i = 0; i < n; i++)
+    for (j = 0; j < sets[i].n; j++)
+      t += sets[i].a[j].end - sets[i].a[j].beg;
+  return (t);
+}
+
+static void printCoverage(char *name, RangeSet *u, RangeSet *d, int nscaf,
+                          GDB_CONTIG *contigs, int ncontig)
+{ int64 acgt, cov, dup;
+  int   i;
+
+  acgt = 0;
+  for (i = 0; i < ncontig; i++)
+    acgt += contigs[i].clen;
+  cov = rangeSetsTotal(u, nscaf);
+  dup = rangeSetsTotal(d, nscaf);
+  fprintf(stderr, "%s: %s-genome:  %12lld non-N bases\n", Prog_Name, name, acgt);
+  fprintf(stderr, "%s:    coverage  %12lld (%.2f%%)\n", Prog_Name, cov, acgt > 0 ? 100. * cov / acgt : 0.);
+  fprintf(stderr, "%s:    uniquely  %12lld (%.2f%%)\n", Prog_Name, cov - dup, acgt > 0 ? 100. * (cov - dup) / acgt : 0.);
+}
+
 int main(int argc, char *argv[])
 { char     *CommandLine;
 
@@ -2668,6 +2720,7 @@ int main(int argc, char *argv[])
     double    meanDiff;
     ALIGN    *aln, **mem;
     ChainRef *chains;
+    RangeSet *covUA, *covDA, *covUB, *covDB;
 
     nchain = 0;
     maxlen = 1;
@@ -2697,6 +2750,11 @@ int main(int argc, char *argv[])
         }
     qsort(chains, nchain, sizeof(ChainRef), chainRefOrder);
 
+    covUA = newRangeSets(NASCAFF);
+    covDA = newRangeSets(NASCAFF);
+    covUB = newRangeSets(NBSCAFF);
+    covDB = newRangeSets(NBSCAFF);
+
     nalign   = totalLen = 0;
     meanDiff = .0;
     for (i = 0; i < nchain; i++)
@@ -2718,6 +2776,8 @@ int main(int argc, char *argv[])
                 oneWriteLine(output,'p',0,0);
               }
             copyAlignment(input, output, aln->which);
+            coverageAdd(covUA + aln->aread, covDA + aln->aread, aln->abpos, aln->aepos);
+            coverageAdd(covUB + aln->bread, covDB + aln->bread, aln->bbpos, aln->bepos);
             totalLen += aln->mlen;
             meanDiff += aln->sdiff * aln->mlen;
             nalign   += 1;
@@ -2732,6 +2792,13 @@ int main(int argc, char *argv[])
     fprintf(stderr,"%s: retained %lld alignments in %lld chains\n",Prog_Name,nalign,nchain);
     fprintf(stderr,"%s:     total size: %lld\n",Prog_Name,totalLen/2);
     fprintf(stderr,"%s:     mean diffs: %.3f%%\n",Prog_Name,meanDiff*100.0);
+
+    printCoverage("A", covUA, covDA, NASCAFF, ACONTIG, NACONTIG);
+    printCoverage("B", covUB, covDB, NBSCAFF, BCONTIG, NBCONTIG);
+    freeRangeSets(covUA, NASCAFF);
+    freeRangeSets(covDA, NASCAFF);
+    freeRangeSets(covUB, NBSCAFF);
+    freeRangeSets(covDB, NBSCAFF);
   }
 
   oneFileClose(input);

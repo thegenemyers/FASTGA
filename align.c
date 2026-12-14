@@ -6808,15 +6808,6 @@ int Gap_Improver(Alignment *aln, Work_Data *ework)
 
       // Process box
 
-      p = Diag*(Gaps+Hamm+2)*sizeof(int);
-      if (p > work->vecmax)
-        { if (enlarge_vector(work,p))
-            return  (1);
-          F = (int *) work->vector;
-        }
-      G = F + Diag;
-      H = G + Diag;
-
 #ifdef BOX_STATS
       { int hgt  = Gaps+Hamm+1;
         int area = Diag*hgt;
@@ -6859,6 +6850,7 @@ int Gap_Improver(Alignment *aln, Work_Data *ework)
             { if (Fpos <= p)
                 break;
               Fpos -= 1;
+              Hamm += 1;
 #ifdef BOX_STATS
               BxExtend += 1;
 #endif
@@ -6878,10 +6870,22 @@ int Gap_Improver(Alignment *aln, Work_Data *ework)
             { if (Lpos >= p)
                 break;
               Lpos += 1;
+              Hamm += 1;
 #ifdef BOX_STATS
               BxExtend += 1;
 #endif
             }
+
+          // Size the waves now that Hamm includes mismatches added by the extension above
+
+          p = Diag*(Gaps+Hamm+2)*sizeof(int);
+          if (p > work->vecmax)
+            { if (enlarge_vector(work,p))
+                return  (1);
+              F = (int *) work->vector;
+            }
+          G = F + Diag;
+          H = G + Diag;
 
           f = F;
           *f++ = p = Fpos + snake(A+Fpos,B+(Fpos-Fdag));
@@ -6944,6 +6948,8 @@ int Gap_Improver(Alignment *aln, Work_Data *ework)
                           *g = u;
                         }
                     }
+                  if (p > Lpos)   // never start a snake beyond the box
+                    p = Lpos;
                   *f++ = p += snake(A+p,B+(p-m));
                 }
               passes += 1;
@@ -7012,6 +7018,7 @@ int Gap_Improver(Alignment *aln, Work_Data *ework)
             { if (Fpos <= p)
                 break;
               Fpos -= 1;
+              Hamm += 1;
 #ifdef BOX_STATS
               BxExtend += 1;
 #endif
@@ -7031,10 +7038,22 @@ int Gap_Improver(Alignment *aln, Work_Data *ework)
             { if (Lpos >= p)
                 break;
               Lpos += 1;
+              Hamm += 1;
 #ifdef BOX_STATS
               BxExtend += 1;
 #endif
             }
+
+          // Size the waves now that Hamm includes mismatches added by the extension above
+
+          p = Diag*(Gaps+Hamm+2)*sizeof(int);
+          if (p > work->vecmax)
+            { if (enlarge_vector(work,p))
+                return  (1);
+              F = (int *) work->vector;
+            }
+          G = F + Diag;
+          H = G + Diag;
 
           f = F;
           *f++ = p = Fpos + snake(A+(Fpos+Fdag),B+Fpos);
@@ -7097,6 +7116,8 @@ int Gap_Improver(Alignment *aln, Work_Data *ework)
                           *g = u;
                         }
                     }
+                  if (p > Lpos)   // never start a snake beyond the box
+                    p = Lpos;
                   *f++ = p += snake(A+(m+p),B+p);
                 }
               passes += 1;

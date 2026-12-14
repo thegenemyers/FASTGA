@@ -3845,6 +3845,7 @@ static void *la_sort(void *args)
   Overlap **perm;
   int       j, tmaxl;
   
+  parm->tmaxl = 0;
   if (novl == 0)
     return (NULL);
 

@@ -1272,10 +1272,17 @@ uint8 *Current_Entry(Kmer_Stream *_S, uint8 *ent)
 inline void GoTo_Kmer_Index(Kmer_Stream *_S, int64 i)
 { _Kmer_Stream *S = STREAM(_S);
   int64 *index = S->index;
+  int64  bbeg, bend;
   int    p;
 
   if (S->cidx == i)
     return;
+
+  bbeg = bend = 0;                 //  index range of the entries in the buffer, if any
+  if (S->csuf != NULL)
+    { bbeg = S->cidx - (S->csuf - S->table) / S->pbyte;
+      bend = bbeg + (S->ctop - S->table) / S->pbyte;
+    }
 
   S->cidx = i;
 
@@ -1290,6 +1297,11 @@ inline void GoTo_Kmer_Index(Kmer_Stream *_S, int64 i)
   while (index[p] <= i)
     p += 1;
   S->cpre = p;
+
+  if (i >= bbeg && i < bend)        //  already in the buffer: no seek and re-read
+    { S->csuf = S->table + (i - bbeg)*S->pbyte;
+      return;
+    }
 
   p = 0;
   while (i >= S->neps[p])

@@ -1,4 +1,9 @@
 # FastGA: A Fast Genome Aligner
+
+[![install with bioconda](https://img.shields.io/badge/install%20with-bioconda-brightgreen.svg?style=flat)](https://bioconda.github.io/recipes/fastga/README.html)
+[![Anaconda-Server Badge](https://anaconda.org/bioconda/fastga/badges/version.svg)](https://anaconda.org/bioconda/fastga)
+[![Anaconda-Server Badge](https://anaconda.org/bioconda/fastga/badges/downloads.svg)](https://anaconda.org/bioconda/fastga)
+
   
 <font size ="4">**_Authors:  Gene Myers & Chenxi Zhou_**<br>
 **_First:   May 10, 2023_**<br>
@@ -729,7 +734,8 @@ requested/required.)
 5. PAFtoPSL [-T<int(8)>] [-C<str(cg:Z:)>] <alignments:path>[.paf]
 ```
 
-PAFtoPSL takes an uncompressed PAF file as input. The input file must include CIGAR strings. Supported CIGAR operators include 'M', '=', 'X', 'I', and 'D'. By default, the CIGAR string tag is 'cg:Z:', but you can 
+PAFtoPSL takes an uncompressed PAF file as input. The input file must include CIGAR strings. Supported CIGAR 
+operators include 'M', '=', 'X', 'I', and 'D'. By default, the CIGAR string tag is 'cg:Z:', but you can 
 specify a different tag using the '-C' option. The custom tag must be a five-character string where the third 
 and fifth characters are ':'. The number of threads used is 8 by default, but can be set with the -T option.
 Output is streamed directly to STDOUT.
@@ -764,24 +770,63 @@ then deleting the GDB is tantamount to deleting your genome source!
 <a name="ALNchain"></a>
 
 ```
-7. ALNchain [-v] [-g<int(10000)>] [-l<int(10000)>] [-p<float(0.1)>] [-q<float(0.1)>]
-                [-z<int(1000)>] [-s<int(10000)>] [-n<int(1)>] [-c<float(0.5)>] [-e<0.0>]
-                [-f<int(1000)>] [-o<output:path>[.1aln]] <alignments:path>[.1aln]
+7. ALNchain [-vGn] [-g<int(10000)[,<float(0.1)>]>] [-p<float(0.1)>] [-z<float(0.1)>]
+                [-c<float(0.3)>] [-m<int(10000)>] [-f<float(0.05)>] [-C<float(0.3)>]
+                [-M<int(50000)>] [-D<float(2.0)>] [-E<float(0.9)>] [-R<ref:path>] [-Q<qry:path>]
+                [-S:<sort:path>] [-a<float(0.2)>] [-x<float(0.5)>] [-s<float(0.5)>]
+                [-T<int(8)>] [-o<output:path>[.1aln]] <alignments:path>[.1aln]
 ```
 
-For each pair of sequences, ALNchain generates a subset of alignments to achieve a one-to-one global alignment 
-allowing rearrangements by selecting the best-scored local chains, adhering to user-specified constraints. 
-We use a linear gap penalty for chaining, where the cost of a gap or overlap between consecutive alignments in 
-the chain is defined by -p or -q. The maximum sizes of gaps and overlaps allowed in the chain can be adjusted 
-using the -g and -l options. Chains are scored as *C-G\*p-O\*q*, where *C* represents the total number of unique 
-sequence positions covered by the alignments. A chain is terminated if its score drops by more than -z.
+ALNchain chains the alignments in a .1aln file into collinear local chains and keeps the best of them. 
+With -G it further reduces them to a one-to-one global alignment between the two genomes that still allows 
+rearrangements. The result is written to the file given by -o, by default <alignments>.chain.1aln.  
 
-Chains are selected based on their scores, from highest to lowest. The -s and -n options specify the minimum 
-requirements for a chain to be considered. We track the sequence positions covered by all selected chains. For 
-any new chain, the number of additional positions it covers on the sequences is calculated. If this number is 
-below certain thresholds, determined by -c as a fraction of the chain size and -e as a fraction of the sequence 
-size, the chain is not selected. When calculating the sequence positions covered by chains, the -f option is used 
-as the upper limit for closing gaps.
+**Local chaining.** For each pair of sequences, and separately for each orientation, alignments are chained 
+with a linear gap penalty. Two consecutive alignments may be separated by a gap, or overlap, of at most the 
+larger of the integer and the fraction given by -g, the fraction being taken of the larger of the two pieces 
+being joined (default 10Kb or 10%). A chain scores C-(G+O)*p, where C is the number of sequence positions 
+it covers in the two genomes, G and O the total sizes of its gaps and overlaps in both genomes, and p is set 
+by -p. Chaining is repeated on the chains themselves until no more can be joined, and a chain is broken where 
+its score drops by more than the fraction -z.  
+
+**Local filtering.** Within each pair of sequences, chains are taken from the highest score down, and a chain 
+is dropped if more than the fraction -c of its span in either sequence is already covered by chains kept before it. 
+Gaps of up to -m bases between the alignments of kept chains count as covered. Chains whose mean divergence is 
+among the most divergent fraction -f of all chained bases are then removed; -f0 turns this filter off.  
+
+**Global one-to-one chaining (-G).** The local chains are reduced in four steps. Positions claimed in one step are 
+claimed for all later steps, in both genomes, across all sequences: (1) *Pair selection.* Pairs of sequences are 
+ranked by the number of positions their chains cover in both genomes. A pair is selected, from the largest down, 
+unless more than the fraction -C of its covered positions in either genome are already claimed by selected pairs 
+(gaps of up to -m bases between claimed positions count as claimed). Only the chains of selected pairs are kept. 
+(2) *Chain rescue.* Chains of unselected pairs are added back, from the largest down, if they are at least -M bases 
+in both genomes, overlap claimed positions by at most 10% in both, and their divergence is at most -D times the mean 
+divergence of the selected alignments. This recovers translocated or differently assembled blocks without readmitting 
+repeats; -M0 turns it off. (3) *Exclusivity.* All kept alignments are ranked by the score of their chain, then by 
+size, and an alignment is dropped if at least the fraction -E of its span in either genome is already claimed by a 
+higher-ranked one. This removes redundant copies, such as contained alignments and duplicated loci; -E0 turns it off. 
+(4) Gap-filling. Alignments of selected pairs that lie between two kept alignments of the pair in the first genome, 
+within the span they bridge in the second (+/-10Kb), and overlap claimed positions by at most 10% in both genomes 
+are added back. -n turns this off.  Without -G, -f defaults to 0.05; with -G it defaults to 0, as the global steps 
+remove repeat chains themselves. 
+
+**Sorting queries (-S).** -S implies -G (without chain rescue) and places each sequence of the second genome (the query) 
+on the sequence of the first genome (the reference) with which it forms its largest selected pair. A query is left 
+unplaced if that pair covers less than the fraction -a of its length, spans less than the fraction -x of its length, 
+or the second-best pair covers more than -s times as much. Only the alignments of placed queries are output. The order 
+is written to the file given after -S (default standard output): an R line for each reference that received queries, 
+in reference order, then a Q line for each placed query, ordered by reference and by position along it, with its 
+orientation and reference, and finally the unplaced queries with reference NA.  
+
+**Sequence lists (-R, -Q).** Only sequences listed in the file given by -R (first genome) or -Q (second genome) are 
+used, one name per line; blank lines and lines starting with '#' are ignored, and with -S the order of the -R list 
+sets the order of the references. The lists are applied before chaining, so with -G a listed sequence can only pair 
+with listed sequences.  
+
+The output keeps each chain together as a group (an 'a' line), its alignments in order along the first genome, 
+with a 'p' line giving the gap between consecutive alignments in each genome (negative for an overlap). At the end 
+ALNchain reports, for each genome, how many non-N bases (of the listed sequences, with -R/-Q) are covered by at least 
+one output alignment and by exactly one. -T sets the number of threads (default 8), and -v turns on verbose output.
 
 <a name="ALNreset"></a>
 

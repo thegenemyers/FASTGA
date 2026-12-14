@@ -7,7 +7,8 @@
  *  Copyright (C) Richard Durbin, Cambridge University and Eugene Myers 2019-
  *
  * HISTORY:
- * Last edited: Oct 12 23:35 2025 (rd109)
+ * Last edited: Dec 13 18:06 2026 (rd109)
+ * * May 14 16:34 2026 (rd109): made list (including DNA) read/write work with len > 2G
  * * Oct  2 09:30 2025 (rd109): add localPath in OpenRead to try <path>.1<type> if <path> fails
  * * May  1 00:23 2024 (rd109): moved to OneInfo->index and multiple objects/groups
  * * Apr 16 18:59 2024 (rd109): major change to object and group indexing: 0 is start of data
@@ -74,15 +75,16 @@ static pthread_mutex_t mutexInit = PTHREAD_MUTEX_INITIALIZER;
 // RD 220818: I think that many of int below should be I64, e.g. for len, ilen etc.
 
 OneCodec *vcCreate();
-void      vcAddToTable(OneCodec *vc, int len, char *bytes);
+void      vcAddToTable(OneCodec *vc, I64 len, char *bytes);
 void      vcAddHistogram(OneCodec *vc, OneCodec *vh);
-void      vcCreateCodec(OneCodec *vc, int partial);
+I64       vcSumHistogram(OneCodec *vc, unsigned long long *hist);
+void      vcCreateCodec(OneCodec *vc, unsigned long long *hist, int partial);
 void      vcDestroy(OneCodec *vc);
 int       vcMaxSerialSize();
 int       vcSerialize(OneCodec *vc, void *out);
 OneCodec *vcDeserialize(void *in);
-int       vcEncode(OneCodec *vc, int ilen, char *ibytes, char *obytes);
-int       vcDecode(OneCodec *vc, int ilen, char *ibytes, char *obytes);
+I64       vcEncode(OneCodec *vc, I64 ilen, char *ibytes, char *obytes);
+I64       vcDecode(OneCodec *vc, I64 ilen, char *ibytes, char *obytes);
 
 // forward declarations of 64-bit integer encoding/decoding
 
@@ -129,6 +131,7 @@ static OneInfo *infoDeepCopy (OneInfo *vi0)
 static void infoDestroy (OneInfo *vi)
 { if (vi->buffer && ! vi->isUserBuf) free (vi->buffer) ;
   if (vi->listCodec) vcDestroy (vi->listCodec) ;
+  if (vi->listShared && vi->listShared != vi->listCodec) vcDestroy (vi->listShared) ;
   if (vi->fieldType) free (vi->fieldType) ;
   if (vi->index) free (vi->index) ;
   if (vi->stats) free (vi->stats) ;
@@ -303,19 +306,14 @@ OneSchema *oneSchemaCreateFromFile (const char *filename)
   // first load the universal header and footer (non-alphabetic) line types 
   // do this by writing their schema into a temporary file and parsing it into the base schema
   { errno = 0 ;
-    char template[64] ;
-// #define VALGRIND_MACOS
-#ifdef VALGRIND_MACOS // MacOS valgrind is missing functions to make temp files it seems
-    sprintf (template, "/tmp/OneSchema.%d", getpid()) ;
-    vf->f = fopen (template, "w+") ;
-    if (errno) die ("failed to open temporary file %s errno %d\n", template, errno) ;
-#else
-    strcpy (template, "/tmp/OneSchema.XXXXXX") ;
+    char template[4096] ;
+    const char *tmpdir = getenv("TMPDIR") ;
+    if (!tmpdir) tmpdir = "/tmp" ;
+    snprintf (template, sizeof(template), "%s/OneSchema-XXXXXX", tmpdir) ;
     int fd = mkstemp (template) ;
     if (errno) die ("failed to open temporary file %s errno %d\n", template, errno) ;
     vf->f = fdopen (fd, "w+") ;
     if (errno) die ("failed to assign temporary file to stream: errno %d\n", errno) ;
-#endif
     unlink (template) ;                  // this ensures that the file is removed on closure
     if (errno) die ("failed to remove temporary file %s errno %d\n", template, errno) ;
   }
@@ -393,7 +391,10 @@ OneSchema *oneSchemaCreateFromText (const char *text) // write to temp file and 
   // static char template[64] ;
   // sprintf (template, "/tmp/OneTextSchema-%d.schema", getpid()) ;
   
-  char template[] = "/tmp/OneTextSchema-XXXXXX" ;
+  char template[4096];
+  const char *tmpdir = getenv("TMPDIR");
+  if (!tmpdir) tmpdir = "/tmp";
+  snprintf(template, sizeof(template), "%s/OneTextSchema-XXXXXX", tmpdir);
   errno = 0 ;
   int fd = mkstemp(template) ;
   if (fd == -1) die ("failed to make temporary file %s for writing schema to - errno %d", template, errno) ;
@@ -678,7 +679,7 @@ static void oneFileCleanupSlaves (OneFile *vf)
 	{ for (j = 1; j < vf->share; j++)
 	    { li = vf[j].info[i];
 	      if (li != lx) // the index OneInfos are shared
-		{ if (li->listCodec == lx->listCodec) li->listCodec  = NULL;
+		{ if (li->listCodec == lx->listCodec || li->listCodec == lx->listShared) li->listCodec  = NULL;
 		  if (li->index == lx->index) li->index = NULL ;
 		  infoDestroy(li);
 		}
@@ -736,7 +737,7 @@ static void oneFileDestroy (OneFile *vf)
 static void parseDie (OneFile *vf, char *format, ...)
 { va_list args;
 
-  fprintf (stderr, "OneFile parse error: ");
+  fprintf (stderr, "OneFile %s parse error: ", vf->fileName);
 
   va_start (args, format);
   vfprintf (stderr, format, args);
@@ -852,6 +853,7 @@ static inline void readFlush (OneFile *vf) // reads to the end of the line and s
     { li->bufSize = 1024 ;
       li->buffer = new (li->bufSize, char) ;
     }
+  
   while ((x = getc (vf->f)) && x != '\n')
     if (x == EOF)
       parseDie (vf, "premature end of file");
@@ -1103,7 +1105,7 @@ char oneReadLine (OneFile *vf)
 
   li = vf->info[(int) t];
   if (li == NULL)
-    parseDie (vf, "unknown line type %c (%d was %d) line %d", t, t, x, (int)vf->line);
+    parseDie (vf, "unknown line type %c (%d was %d)", t, t, x);
   if (li->accum.count >= 0) // after goto set to -1 for unindexed linetypes - can't know the count
     li->accum.count += 1 ;  // includes update of indexed type counts
 
@@ -1214,7 +1216,12 @@ char oneReadLine (OneFile *vf)
             }
 
           if (li->fieldType[li->listField] == oneSTRING)
-            ((char *) li->buffer)[listLen] = '\0'; // 0 terminate
+	    { if (!li->buffer) // edge case - it may be 0 if all strings in a file are length 0
+		{ li->bufSize = 32 ;
+		  li->buffer = new (32, char) ;
+		}
+	      ((char *) li->buffer)[listLen] = '\0'; // 0 terminate
+	    }
         }
 
     doneLine:
@@ -1369,13 +1376,18 @@ OneFile *oneFileOpenRead (const char *path, OneSchema *vsArg, const char *fileTy
     else
       { f = fopen (path, "r");
 	if (!f && fileType)
-	  { char *localPath = malloc (strlen(path) + strlen(fileType) + 2) ;
-	    strcpy (localPath, path) ; strcat (localPath, ".") ; strcat (localPath, fileType) ;
-	    f = fopen (localPath, "r") ;
+	  { char *lp = (char*) malloc (strlen(path) + strlen(fileType) + 3) ;
+	    sprintf (lp, "%s.1%s", path, fileType) ;   // try the binary ending <path>.1<type> first
+	    f = fopen (lp, "r") ;
+		    if (!f)   // then the ascii ending <path>.<type>
+		      { sprintf (lp, "%s.%s", path, fileType) ;
+			f = fopen (lp, "r") ;
+		      }
+		    if (f) localPath = lp ; else free (lp) ;
 	  }
 	if (!f) return 0 ;
       }
-
+    
 #define OPEN_ERROR1(x) \
     { snprintf (errorString, 1024, "ONEcode file open error %s: %s\n", localPath, x) ; \
       fclose(f) ; if (localPath != path) free(localPath) ; return NULL; }
@@ -1557,7 +1569,7 @@ OneFile *oneFileOpenRead (const char *path, OneSchema *vsArg, const char *fileTy
 		    parseDie (vf, "unrecognised symbol %c", c);
 		}
 		break;
-            } /*  */
+            }
 	  }
 	  break;
 
@@ -1663,7 +1675,7 @@ OneFile *oneFileOpenRead (const char *path, OneSchema *vsArg, const char *fileTy
 
       if (strcmp (path, "-") == 0) die ("ONE error: parallel input incompatible with stdin as input");
 
-      for (i = 1 ; i < nthreads ; ++i) files[i] = fopen (path, "r") ;
+      for (i = 1 ; i < nthreads ; ++i) files[i] = fopen (localPath, "r") ;
       vf->share = nthreads ;
       vf = readThreadMake (vf, vs0, files) ;
       free (files) ;
@@ -1671,7 +1683,7 @@ OneFile *oneFileOpenRead (const char *path, OneSchema *vsArg, const char *fileTy
 
   if (!isBareFile)
     oneSchemaDestroy (vs0) ;
-
+    
   if (localPath != path) free(localPath) ; 
   return vf;
 }
@@ -1875,7 +1887,6 @@ OneFile *oneFileOpenWriteNew (const char *path, OneSchema *vs, const char *fileT
 
       vf->share = nthreads ;
       if (tempReadFiles) vf->tempReadFiles = tempReadFiles ;
-      vf->fieldLock = mutexInit;
       vf->listLock  = mutexInit;
       vf = new (nthreads, OneFile);
       vf[0] = *vf0 ;
@@ -2159,6 +2170,9 @@ bool oneStats (OneFile *of, char lineType, I64 *count, I64 *max, I64 *total)
   if (!info)  return false ;
   
   OneCounts   counts = of->isWrite ? info->accum : info->given ;
+  if (lineType == '>' || lineType == '<' || lineType == '!')
+    counts = info->accum ; // true and safe - not sure why we did it this way - 260111
+					    
   if (count) *count = counts.count ;
   if (max)   *max   = counts.max ;
   if (total) *total = counts.total ;
@@ -2348,6 +2362,58 @@ static inline void closeObjects (OneFile *vf, char t) // set count0 for any obje
   vf->info[(int) t]->isFirst = false ;
 }
  
+// Train the list codec for linetype t when writing with threads.  Called after writing a list
+// uncompressed.  The rules that make this thread safe are:
+//   - every thread, master included, has its own info with a private listCodec histogram,
+//     listTack and isUseListCodec, which only it writes.  It adds to these without locking
+//   - each time a thread has seen another (small, slave) codecTrainingSize of data it takes
+//     the master's listLock and sums all the threads' histograms into one on the stack.
+//     This reads histograms while their owners may be adding to them, which is why hist[] is
+//     accessed atomically in vcAddToTable() and vcSumHistogram().  We don't care if we miss
+//     the last few counts
+//   - once that sum passes the master's codecTrainingSize a new codec is built from it and
+//     published, atomically and under the lock, as the master info's listShared.  It is
+//     read-only from then on, and nobody reads the private histograms again
+//   - each thread, when it sees listShared is set, itself frees its private histogram and
+//     switches its listCodec to the shared codec.  oneFinalizeCounts() does this for the
+//     master if its thread wrote no further lists of this type.
+
+static void trainSharedListCodec (OneFile *vf, char t, OneInfo *li, I64 listSize, void *listBuf)
+{ OneFile  *ms = (vf->share < 0) ? vf + vf->share : vf ;  // the master
+  OneInfo  *lx = ms->info[(int) t] ;                        // == li if we are the master
+  OneCodec *shared = __atomic_load_n (&lx->listShared, __ATOMIC_ACQUIRE) ;
+  
+  if (!shared)
+    { vcAddToTable (li->listCodec, listSize, listBuf) ;
+      li->listTack += listSize ;
+      if (li->listTack <= ms[1].codecTrainingSize) return ; // NB slave size for all threads
+      li->listTack = 0 ;
+
+      pthread_mutex_lock (&ms->listLock) ;
+      shared = lx->listShared ;
+      if (!shared) // else another thread just built it
+	{ unsigned long long hist[256] ;
+	  I64                total = 0 ;
+	  int                i ;
+	  memset (hist, 0, sizeof(hist)) ;
+	  for (i = 0 ; i < ms->share ; i++)
+	    total += vcSumHistogram (ms[i].info[(int) t]->listCodec, hist) ;
+	  if (total > ms->codecTrainingSize)
+	    { shared = vcCreate () ;
+	      vcCreateCodec (shared, hist, 1) ;
+	      __atomic_store_n (&lx->listShared, shared, __ATOMIC_RELEASE) ;
+	    }
+	}
+      pthread_mutex_unlock (&ms->listLock) ;
+      
+      if (!shared) return ;
+    }
+
+  vcDestroy (li->listCodec) ; // adopt the shared codec
+  li->listCodec = shared ;
+  li->isUseListCodec = true ;
+}
+
 // process is to fill fields by assigning to macros, then call - list contents are in buf
 // NB in ASCII mode adds '\n' before writing line not after, so oneWriteComment() can add to line
 // first call will write initial header
@@ -2461,54 +2527,16 @@ void oneWriteLine (OneFile *vf, char t, I64 listLen, void *listBuf)
 		     li->listField, listLen, listSize, listBuf);
 	      vf->byte += listSize;
 	      if (li->listCodec != NULL)
-		{ vcAddToTable (li->listCodec, listSize, listBuf);
-		  li->listTack += listSize;
-		  
-		  if (li->listTack > vf->codecTrainingSize)
-		    { if (vf->share == 0)
-			{ vcCreateCodec (li->listCodec, 1);
+		{ if (vf->share == 0)
+		    { vcAddToTable (li->listCodec, listSize, listBuf);
+		      li->listTack += listSize;
+		      if (li->listTack > vf->codecTrainingSize)
+			{ vcCreateCodec (li->listCodec, NULL, 1);
 			  li->isUseListCodec = true;
 			}
-		      else
-			{ OneFile  *ms;
-			  OneInfo *lx;
-			  
-			  if (vf->share < 0)
-			    { ms = vf + vf->share;
-			      lx = ms->info[(int) t]; 
-			    }
-			  else
-			    { ms = vf;
-			      lx = li;
-			    }
-			  
-			  pthread_mutex_lock(&ms->listLock);
-			  
-			  if ( ! li->isUseListCodec)
-			    
-			    { if (vf->share < 0)
-				{ lx->listTack += li->listTack;
-				  li->listTack = 0;
-				}
-			      if (lx->listTack > ms->codecTrainingSize)
-				{ for (i = 1; i < ms->share; i++)
-				    vcAddHistogram (lx->listCodec,
-						    ms[i].info[(int) t]->listCodec);
-				  vcCreateCodec (lx->listCodec, 1);
-				  for (i = 1; i < ms->share; i++)
-				    { OneCodec *m = ms[i].info[(int) t]->listCodec;
-				      ms[i].info[(int) t]->listCodec = lx->listCodec;
-				      vcDestroy (m);
-				    }
-				  lx->isUseListCodec = true;
-				  for (i = 1; i < ms->share; i++)
-				    ms[i].info[(int) t]->isUseListCodec = true;
-				}
-			    }
-			  
-			  pthread_mutex_unlock(&ms->listLock);
-			}
 		    }
+		  else
+		    trainSharedListCodec (vf, t, li, listSize, listBuf) ;
 		}
 	    }
 	}
@@ -2575,7 +2603,7 @@ void oneWriteLine (OneFile *vf, char t, I64 listLen, void *listBuf)
     }
 }
 
-int Uncompress_DNA(char *s, int len, char *t) ; // forward declaration for temp solution below
+I64 Uncompress_DNA(char *s, I64 len, char *t) ; // forward declaration for temp solution below
 
 void oneWriteLineDNA2bit (OneFile *vf, char lineType, I64 len, U8 *dnaBuf) // NB len in bp
 { // temporary solution
@@ -2691,6 +2719,27 @@ void oneFinalizeCounts(OneFile *vf)
     }
 
   int nthreads = vf->share; // if we get here then nthreads > 1
+
+  // If the master has written no lines then its header is not out yet.  For binary we must
+  // write it now, with its terminating newline, so that the data from the slaves follows it
+  // correctly and the index offsets calculated below include the header - as in oneWriteLine()
+  if (vf->isWrite && vf->isBinary && !vf->isHeaderOut)
+    { writeHeader (vf) ;
+      fputc ('\n', vf->f) ;
+      vf->byte = ftello (vf->f) ;
+      for (ii = 'A' ; ii <= 'z' ; ii++)
+	if (vf->info[ii] && vf->info[ii]->index)
+	  vf->info[ii]->index[0] = vf->byte ;
+      vf->isLastLineBinary = true ;
+    }
+
+  // if a codec was trained by the threads but the master has not picked it up yet, do so now
+  for (ii = 0 ; ii < 128 ; ++ii)
+    if ((li = vf->info[ii]) && li->listShared && li->listCodec != li->listShared)
+      { vcDestroy (li->listCodec) ;
+	li->listCodec = li->listShared ;
+	li->isUseListCodec = true ;
+      }
   
   // first we need to complete any objects left open at the end of files and update max count/total
   OneFile *vk, *vk1 ;
@@ -2806,7 +2855,7 @@ void oneFileClose (OneFile *vf)
 
   if (vf->isWrite)
     oneFinalize (vf) ;
-
+  
   oneFileDestroy (vf);
 }
 
@@ -2831,14 +2880,21 @@ void oneFileClose (OneFile *vf)
   //    to operate.  You can destroy/free it with vcDestroy.
 
 OneCodec *vcCreate();
-void      vcAddToTable(OneCodec *vc, int len, char *bytes);
-void      vcCreateCodec(OneCodec *vc, int partial);
+void      vcAddToTable(OneCodec *vc, I64 len, char *bytes);
+void      vcCreateCodec(OneCodec *vc, unsigned long long *hist, int partial);
 void      vcDestroy(OneCodec *vc);
 
   //  In the instance of accumulating data over multiple threads, vcAddHistogram, will
   //    add the counts in the table for vh, to the table for vc.
 
 void      vcAddHistogram(OneCodec *vc, OneCodec *vh);
+
+  //  Alternatively vcSumHistogram adds the table for vc into hist[0..256), which the caller
+  //    owns, and returns the total of vc's table.  Unlike vcAddHistogram this is safe to call
+  //    while another thread is in vcAddToTable on vc.  A histogram built this way can be
+  //    passed to vcCreateCodec, where it replaces vc's own table.  Otherwise pass NULL there.
+
+I64       vcSumHistogram(OneCodec *vc, unsigned long long *hist);
 
   //  A diagnostic routine: shows you the compression scheme and if the distribution
   //    of the scanned corpus is available, it shows you that too.  Output to file 'to'.
@@ -2853,8 +2909,8 @@ void      vcPrint(OneCodec *vc, FILE *to);
   //    ilen is the number of bits in the compressed input, and the return value
   //    is the number of bytes in the uncompressed output.  The routines are endian safe.
 
-int       vcEncode(OneCodec *vc, int ilen, char *ibytes, char *obytes);
-int       vcDecode(OneCodec *vc, int ilen, char *ibytes, char *obytes);
+I64       vcEncode(OneCodec *vc, I64 ilen, char *ibytes, char *obytes);
+I64       vcDecode(OneCodec *vc, I64 ilen, char *ibytes, char *obytes);
 
   //  Rather than directly reading or writing an encoding of a compressor, the routines
   //    below serialize or deserialize the compressor into/outof a user-supplied buffer.
@@ -2968,13 +3024,15 @@ void vcDestroy(OneCodec *vc)
   //  Add the frequencies of bytes in bytes[0..len) to vc's histogram
   //    State becomes FILLED
 
-void vcAddToTable(OneCodec *vc, int len, char *bytes)
+void vcAddToTable(OneCodec *vc, I64 len, char *bytes)
 { _OneCodec *v = (_OneCodec *) vc;
   uint8 *data = (uint8 *) bytes;
-  int i;
+  I64 i;
 
-  for (i = 0; i < len; i++)
-    v->hist[(int) data[i]] += 1;
+  for (i = 0; i < len; i++)   // atomic store, but not atomic increment: only one thread may add
+    { uint64 *h = &v->hist[(int) data[i]];
+      __atomic_store_n (h, __atomic_load_n (h, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
+    }
   if (v->state < FILLED)
     v->state = FILLED;
 }
@@ -2995,21 +3053,46 @@ void vcAddHistogram(OneCodec *vc, OneCodec *vh)
   v->state = FILLED;
 }
 
+  //  Add vc's histogram into hist[0..256) and return the total of vc's histogram.
+  //    Safe while another thread is adding to vc with vcAddToTable.
+
+I64 vcSumHistogram(OneCodec *vc, unsigned long long *hist)
+{ _OneCodec *v = (_OneCodec *) vc;
+  I64 total = 0;
+  int i;
+
+  for (i = 0; i < 256; i++)
+    { uint64 n = __atomic_load_n (&v->hist[i], __ATOMIC_RELAXED);
+      hist[i] += n;
+      total   += n;
+    }
+  return total;
+}
+
+  //  If h is not NULL then replace vc's histogram with h[0..256).
   //  Check vc has a non-empty distribution histogram and if so then build
   //    length-limited Huffman tables for the bytes that occur in the histogram,
   //    plus a special escape code if partial is set and there is at least one byte
   //    with a zero count in the histogram.  The algorithm is by Larmore & Hirschberg,
   //    JACM 73, 3 (1990).
 
-uint64 *HIST;
+  //  qsort_r takes its arguments in a different order on MacOS/BSD from Linux (glibc, musl)
 
-int HSORT(const void *l, const void *r)
-{ int x = *((int *) l);
-  int y = *((int *) r);
-  return (HIST[x] - HIST[y]);
+#if defined(__APPLE__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+#define QSORT_R_BSD
+#endif
+
+#ifdef QSORT_R_BSD
+static int HSORT(void *h, const void *l, const void *r)
+#else
+static int HSORT(const void *l, const void *r, void *h)
+#endif
+{ uint64 x = ((uint64 *) h)[*((int *) l)];
+  uint64 y = ((uint64 *) h)[*((int *) r)];
+  return (x > y) - (x < y);
 }
 
-void vcCreateCodec(OneCodec *vc, int partial)
+void vcCreateCodec(OneCodec *vc, unsigned long long *h, int partial)
 { _OneCodec *v = (_OneCodec *) vc;
 
   uint64  *hist;
@@ -3025,6 +3108,12 @@ void vcCreateCodec(OneCodec *vc, int partial)
   int      i;
 
   if (v->state >= CODED_WITH) die("vcCreateCoder: Compressor already has a codec");
+  if (h != NULL)
+    { for (i = 0; i < 256; i++)
+        { v->hist[i] = h[i];
+          if (h[i] > 0) v->state = FILLED;
+        }
+    }
   if (v->state == EMPTY) die("vcCreateCoder: Compressor has no byte distribution data");
 
   hist  = v->hist;
@@ -3046,8 +3135,11 @@ void vcCreateCodec(OneCodec *vc, int partial)
   if (ecode < 0)
     partial = 0;
 
-  HIST = hist;
-  qsort(code,ncode,sizeof(int),HSORT);
+#ifdef QSORT_R_BSD
+  qsort_r(code,ncode,sizeof(int),hist,HSORT);
+#else
+  qsort_r(code,ncode,sizeof(int),HSORT,hist);
+#endif
 
 #ifdef DEBUG
   fprintf(stderr,"\nSorted Codes %d:\n",ncode);
@@ -3440,8 +3532,8 @@ static uint8 Number[128] =
   //  Richard switched to little-endian December 2022 - big-endian remains in comments
   //  should detect endianness and check and/or switch
 
-int Compress_DNA(int len, char *s, char *t)
-{ int    i, j;
+I64 Compress_DNA(I64 len, char *s, char *t)
+{ I64    i, j;
   uint8 *s0, *s1, *s2, *s3;
 
   s0 = (uint8 *) s;
@@ -3476,11 +3568,12 @@ int Compress_DNA(int len, char *s, char *t)
   //  Encode ibytes[0..ilen) according to compressor vc and place in obytes
   //  Return the # of bits used.
 
-int vcEncode(OneCodec *vc, int ilen, char *ibytes, char *obytes)
+I64 vcEncode(OneCodec *vc, I64 ilen, char *ibytes, char *obytes)
 { _OneCodec *v = (_OneCodec *) vc;
 
   uint64  c, ocode, *ob;
-  int     n, k, rem, tbits, ibits, esc, elen;
+  I64     k, tbits, ibits;
+  int     n, rem, esc, elen;
   uint8  *clens, x, *bcode, *bb;
   uint16 *cbits;
 
@@ -3574,8 +3667,9 @@ int vcEncode(OneCodec *vc, int ilen, char *ibytes, char *obytes)
 
 static char Base[4] = { 'a', 'c', 'g', 't' };
 
-int Uncompress_DNA(char *s, int len, char *t)
-{ int   i, tlen, byte;
+I64 Uncompress_DNA(char *s, I64 len, char *t)
+{ I64   i, tlen;
+  int   byte;
   char *t0, *t1, *t2, *t3;
 
   t0 = t;
@@ -3618,7 +3712,7 @@ int Uncompress_DNA(char *s, int len, char *t)
   //  Decode ilen bits in ibytes, into obytes according to vc's codec
   //  Return the number of bytes decoded.
 
-int vcDecode(OneCodec *vc, int ilen, char *ibytes, char *obytes)
+I64 vcDecode(OneCodec *vc, I64 ilen, char *ibytes, char *obytes)
 { _OneCodec *v = (_OneCodec *) vc;
 
   char   *look;
@@ -3626,7 +3720,8 @@ int vcDecode(OneCodec *vc, int ilen, char *ibytes, char *obytes)
   uint64  icode, ncode, *p;
   int     rem, nem;
   uint8   c, *o;
-  int     n, k, elen, inbig, esc;
+  I64     k;
+  int     n, elen, inbig, esc;
 
   if (vc == DNAcodec)
     return (Uncompress_DNA(ibytes,ilen>>1,obytes));
@@ -3634,7 +3729,7 @@ int vcDecode(OneCodec *vc, int ilen, char *ibytes, char *obytes)
   if (v->state < CODED_WITH) die("vcDecode: Compressor does not have a codec");
 
   if (*((uint8 *) ibytes) == 0xff)
-    { int olen = (ilen>>3)-1;
+    { I64 olen = (ilen>>3)-1;
       memcpy(obytes,ibytes+1,olen);
       return (olen);
     }
@@ -4177,8 +4272,8 @@ static void *myalloc(size_t size)
   p = malloc(size);
   if (p == NULL && size != 0 )
     die("ONElib myalloc failure requesting %d bytes - totalAlloc %lld", size, totalAlloc);
-  nAlloc     += 1;
-  totalAlloc += size;
+  __atomic_fetch_add (&nAlloc, 1, __ATOMIC_RELAXED);         // atomic for thread safety
+  __atomic_fetch_add (&totalAlloc, size, __ATOMIC_RELAXED);
   return (p);
 }
 
@@ -4187,8 +4282,8 @@ static void *mycalloc(size_t number, size_t size)
 
   p = calloc(number,size);
   if (p == NULL && size > 0) die("mycalloc failure requesting %d objects of size %d", number, size);
-  nAlloc     += 1;
-  totalAlloc += size*number;
+  __atomic_fetch_add (&nAlloc, 1, __ATOMIC_RELAXED);
+  __atomic_fetch_add (&totalAlloc, size*number, __ATOMIC_RELAXED);
   return p;
 }
 

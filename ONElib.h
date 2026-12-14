@@ -7,7 +7,7 @@
  *  Copyright (C) Richard Durbin, Gene Myers, 2019-
  *
  * HISTORY:
- * Last edited: Oct  8 16:05 2025 (rd109)
+ * Last edited: Dec 13 15:00 2026 (claude)
  * * Dec  3 06:01 2022 (rd109): remove oneWriteHeader(), switch to stdarg for oneWriteComment etc.
  *   * Dec 27 09:46 2019 (gene): style edits
  *   * Created: Sat Feb 23 10:12:43 2019 (rd109)
@@ -116,7 +116,8 @@ typedef struct
     bool      isUseListCodec;   // on once enough data collected to train associated codec
     char      binaryTypePack;   // binary code for line type, bit 8 set.
                                 //     bit 0: list compressed
-    I64       listTack;         // accumulated training data for this threads codeCodec (master)
+    I64       listTack;         // training data seen by this thread since it last tried to build
+    OneCodec *listShared;       // threaded write: codec built from all threads, in master info only
   } OneInfo;
 
   // the schema type - the first record is the header spec, then a linked list of primary classes
@@ -193,8 +194,7 @@ typedef struct
     char   binaryTypeUnpack[256];  // invert binary line code to ASCII line character.
     int    share;                  // index if slave of threaded write, +nthreads > 0 if master
     bool   isFinal;                // oneFinalizeCounts has been called on file
-    pthread_mutex_t fieldLock;     // Mutexs to protect training accumumulation stats when threaded
-    pthread_mutex_t listLock;
+    pthread_mutex_t listLock;      // Mutex to protect building the list codec when threaded
     FILE* *tempReadFiles;          // array of file pointers to be used by oneFileReopen()
   } OneFile;                       // the footer will be in the concatenated result.
 
@@ -437,8 +437,9 @@ I64 oneCountUntilNext (OneFile *of, char countType, char nextType) ;
   // Returns -1 on error, e.g. not reading a binary file, types are not object types.
 
 #define oneReferenceCount(of)   ((of)->info['<'] ? (of)->info['<']->accum.count : 0)
+#define oneProvenanceCount(of)  ((of)->info['!'] ? (of)->info['<']->accum.count : 0)
 
-  // Report how many references there are for this OneFile.
+  // Report how many references or provenances there are for this OneFile.
 
 void oneUserBuffer (OneFile *of, char lineType, void *buffer);
 

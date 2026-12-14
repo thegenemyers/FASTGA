@@ -7,7 +7,7 @@
  *  Date  :  Jan 2024
  *
  ********************************************************************************************/
-/*  Last edited: Jul 25 19:12 2024 (rd109) */
+/*  Last edited: Dec 14 16:04 2026 (claude) */
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -113,6 +113,7 @@ int main(int argc, char *argv[])
     char         *hdr, *h;
     char          date[20];
     int           c, m, t, k;
+    int64         base;
     time_t        now;
 
     scf  = ano->gdb->scaffolds;
@@ -124,24 +125,25 @@ int main(int argc, char *argv[])
     moff   = ano->moff;
     points = ano->points;
 
-    printf("# Provenance:\n");
+    fprintf(output,"# Provenance:\n");
     for (c = 0; c < ano->nprov; c++)
-      printf("#  %s  %s\n",ano->prov[c].command,ano->prov[c].date);
+      fprintf(output,"#  %s  %s\n",ano->prov[c].command,ano->prov[c].date);
     now = time(NULL);
     strftime(date, 20, "%F_%T", localtime(&now));
-    printf("#  %s  %s\n",Command_Line,date);
+    fprintf(output,"#  %s  %s\n",Command_Line,date);
 
     for (c = 0; c < nctg; c++)
       { t = moff[c+1];
         h = hdr+scf[ctg[c].scaf].hoff;
+        base = ctg[c].sbeg;      //  masks are in contig coords, a bed is in scaffold coords
         for (m = moff[c]; m < t; m++)
-          { fprintf(output,"%s\t%lld\t%lld\t",h,mask[m].beg,mask[m].end);
+          { fprintf(output,"%s\t%lld\t%lld\t",h,mask[m].beg+base,mask[m].end+base);
             if (mask[m].label != NULL)
               fprintf(output,"%s",mask[m].label);
-            if (mask[m].beg <= mask[m].end)
-              fprintf(output,"\t%d\t+\n",mask[m].score);
-            else
+            if (mask[m].orient)
               fprintf(output,"\t%d\t-\n",mask[m].score);
+            else
+              fprintf(output,"\t%d\t+\n",mask[m].score);
             if (mask[m].parse < mask[m+1].parse)
               { fprintf(output,"# Parse:");
                 for (k = mask[m].parse; k < mask[m+1].parse; k++)

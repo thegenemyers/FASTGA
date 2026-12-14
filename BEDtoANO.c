@@ -194,7 +194,7 @@ void *gen_1ano(void *args)
           exit (1);
         }
       if (nfields >= 5)
-        score = strtol(fptrs[5], &eptr, 10);
+        score = strtol(fptrs[4], &eptr, 10);
       else
         score = 0;
       if (nfields >= 6)

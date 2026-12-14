@@ -3777,6 +3777,7 @@ int Find_Extension(Alignment *align, Work_Data *ework, Align_Spec *espec,
   _Align_Spec *spec = (_Align_Spec *) espec;
 
   Path *apath;
+  int   selfie;
   int   minp, maxp;
 
   { int alen, blen;
@@ -3807,12 +3808,22 @@ int Find_Extension(Alignment *align, Work_Data *ework, Align_Spec *espec,
   printf("\n");
 #endif
 
+  selfie = (align->aseq == align->bseq);
+
   if (lbord < 0)
-    minp = -INT32_MAX;
+    { if (selfie && diag >= 0)
+        minp = 1;
+      else
+        minp = -INT32_MAX;
+    }
   else
     minp = diag-lbord;
   if (hbord < 0)
-    maxp = INT32_MAX;
+    { if (selfie && diag <= 0)
+        maxp = -1;
+      else
+        maxp = INT32_MAX;
+    }
   else
     maxp = diag+hbord;
 
@@ -4378,7 +4389,7 @@ int Print_Reference(FILE *file, Alignment *align, Work_Data *ework,
   int   sa, sb, s0;
   int   match, diff;
   char *N2A;
-  int   vmax;
+  int   vmax, omax;
 
   if (trace == NULL) return (0);
 
@@ -4461,15 +4472,15 @@ int Print_Reference(FILE *file, Alignment *align, Work_Data *ework,
   Bbuf[o] = N2A[v];							\
   o += 1;								\
   if (o >= vmax)							\
-    { if (enlarge_vector(work,3*o))					\
+    { omax = vmax;							\
+      if (enlarge_vector(work,3*o))					\
         return (1);							\
       vmax = work->vecmax/3;						\
-      memmove(work->vector+2*vmax,Dbuf,o);				\
-      memmove(work->vector+vmax,Bbuf,o);				\
-      memmove(work->vector,Abuf,o);					\
       Abuf = (char *) work->vector;					\
       Bbuf = Abuf + vmax;						\
       Dbuf = Bbuf + vmax;						\
+      memmove(Dbuf,Abuf+2*omax,o);					\
+      memmove(Bbuf,Abuf+omax,o);					\
     }									\
 }
 
@@ -4743,20 +4754,26 @@ int Transmit_Alignment(void (*reciever)(char *), Alignment *align, Work_Data *ew
   int        *trace = align->path->trace;
   int         tlen  = align->path->tlen;
 
-  char *Abuf, *Bbuf, *Dbuf;
-  char *Tbuf;
-  int   i, j, o;
-  char *a, *b;
-  char  mtag, dtag;
-  int   prefa, prefb;
-  int   aend, bend;
-  int   bcomp, blen;
-  int   acomp, alen;
-  int   sa, sb;
-  int   match, diff;
-  char *N2A;
+  char  *Abuf, *Bbuf, *Dbuf;
+  char  *Tbuf;
+  int    i, j, o;
+  char  *a, *b;
+  char   mtag, dtag;
+  int    prefa, prefb;
+  int    aend, bend;
+  int    bcomp, blen;
+  int    acomp, alen;
+  int    sa, sb;
+  int    match, diff;
+  uint32 ucoord;
+  char  *N2A;
 
   if (trace == NULL) return (0);
+
+  if (coord > 10)
+    ucoord = 10;
+  else
+    ucoord = (uint32) coord;
 
 #ifdef SHOW_TRACE
   fprintf(file,"\nTrace:\n");
@@ -4799,30 +4816,35 @@ int Transmit_Alignment(void (*reciever)(char *), Alignment *align, Work_Data *ew
       if (coord > 0)							\
         { if (sa < aend)						\
             if (acomp)							\
-              sprintf(Tbuf," %*d",coord,alen-sa);			\
+              snprintf(Tbuf,13," %*d ",ucoord,alen-sa);			\
             else							\
-              sprintf(Tbuf," %*d",coord,sa);				\
+              snprintf(Tbuf,13," %*d ",ucoord,sa);			\
           else								\
-            sprintf(Tbuf," %*s",coord,"");				\
-          sprintf(Tbuf+(coord+1)," %s\n",Abuf);				\
+            snprintf(Tbuf,13," %*s ",ucoord,"");			\
           reciever(Tbuf);						\
-          sprintf(Tbuf," %*s %s\n",coord,"",Dbuf);			\
+          reciever(Abuf);						\
+          snprintf(Tbuf,14,"\n %*s ",ucoord,"");			\
           reciever(Tbuf);						\
+          reciever(Dbuf);						\
           if (sb < bend)						\
             if (bcomp)							\
-              sprintf(Tbuf," %*d",coord,blen-sb);			\
+              snprintf(Tbuf,14,"\n %*d ",ucoord,blen-sb);		\
             else							\
-              sprintf(Tbuf," %*d",coord,sb);				\
+              snprintf(Tbuf,14,"\n %*d ",ucoord,sb);			\
           else								\
-            sprintf(Tbuf," %*s",coord,"");				\
-          sprintf(Tbuf+(coord+1)," %s",Bbuf);				\
+            snprintf(Tbuf,14,"\n %*s ",ucoord,"");			\
+          reciever(Tbuf);						\
+          reciever(Bbuf);						\
         }								\
       else								\
-        { sprintf(Tbuf," %s\n",Abuf);					\
-          sprintf(Tbuf," %s\n",Dbuf);					\
-          sprintf(Tbuf," %s",Bbuf);					\
+        { reciever(" ");						\
+          reciever(Abuf);						\
+          reciever("\n ");						\
+          reciever(Dbuf);						\
+          reciever("\n ");						\
+          reciever(Bbuf);						\
         }								\
-      sprintf(Tbuf+(coord+width+2)," %5.1f%%\n",(100.*diff)/(diff+match));	\
+      sprintf(Tbuf," %5.1f%%\n",(100.*diff)/(diff+match));		\
       reciever(Tbuf);							\
       o  = 0;								\
       sa = i-1;								\
@@ -4965,40 +4987,45 @@ int Transmit_Alignment(void (*reciever)(char *), Alignment *align, Work_Data *ew
 
   /* Print remainder of buffered col.s */
 
-  sprintf(Tbuf,"\n");
-  reciever(Tbuf);
+  reciever("\n");
+  Abuf[o] = '\0';
+  Dbuf[o] = '\0';
+  Bbuf[o] = '\0';
   if (coord > 0)
     { if (sa < aend)
         if (acomp)
-          sprintf(Tbuf," %*d",coord,alen-sa);
+          snprintf(Tbuf,13," %*d ",ucoord,alen-sa);
         else
-          sprintf(Tbuf," %*d",coord,sa);
+          snprintf(Tbuf,13," %*d ",ucoord,sa);
       else
-        sprintf(Tbuf," %*s",coord,"");
-      sprintf(Tbuf+(coord+1)," %.*s\n",o,Abuf);
+        snprintf(Tbuf,13," %*s ",ucoord,"");
       reciever(Tbuf);
-      sprintf(Tbuf," %*s %.*s\n",coord,"",o,Dbuf);
+      reciever(Abuf);
+      snprintf(Tbuf,14,"\n %*s ",ucoord,"");
       reciever(Tbuf);
+      reciever(Dbuf);
       if (sb < bend)
         if (bcomp)
-          sprintf(Tbuf," %*d",coord,blen-sb);
+          snprintf(Tbuf,14,"\n %*d ",ucoord,blen-sb);
         else
-          sprintf(Tbuf," %*d",coord,sb);
+          snprintf(Tbuf,14,"\n %*d ",ucoord,sb);
       else
-        sprintf(Tbuf," %*s",coord,"");
-      sprintf(Tbuf+(coord+1)," %.*s",o,Bbuf);
+        snprintf(Tbuf,14," %*s ",ucoord,"");
+      reciever(Tbuf);
+      reciever(Bbuf);
     }
   else
-    { sprintf(Tbuf," %.*s\n",o,Abuf);
-      reciever(Tbuf);
-      sprintf(Tbuf," %.*s\n",o,Dbuf);
-      reciever(Tbuf);
-      sprintf(Tbuf," %.*s",o,Bbuf);
+    { reciever(" ");
+      reciever(Abuf);
+      reciever("\n ");
+      reciever(Dbuf);
+      reciever("\n ");
+      reciever(Bbuf);
     }
   if (diff+match > 0)
-    sprintf(Tbuf+strlen(Tbuf)," %5.1f%%\n",(100.*diff)/(diff+match));
+    sprintf(Tbuf," %5.1f%%\n",(100.*diff)/(diff+match));
   else
-    sprintf(Tbuf+strlen(Tbuf),"\n");
+    sprintf(Tbuf,"\n");
   reciever(Tbuf);
 
   return (0);

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <string.h>
 #include <strings.h>
 #include "ONEaln.h"
 #include "GDB.h"

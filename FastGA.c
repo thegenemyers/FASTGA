@@ -4411,25 +4411,51 @@ static void pair_sort_search(GDB *gdb1, GDB *gdb2)
     Clean_Exit(1);
 }
 
-static void short_GDB_fix(GDB *gdb)
+//  Pad a GDB with fewer contigs than its index covers up to the index's count nctg, exactly
+//    as GIXmake did when it built the index, so that the index's sort permutation is a
+//    permutation of the GDB's contigs.  NTHREADS <= nctg is ensured by check_GIX_threads.
+
+static void short_GDB_fix(GDB *gdb, int nctg)
 { int i;
 
-  if (gdb->ncontig >= NTHREADS)
+  if (gdb->ncontig >= nctg)
     return;
 
   //  Add additional conitgs of length KMER that are the first bit of the 0th read/contig
   //    Mark as "fake" with -1 in origin field.
 
-  gdb->contigs = Realloc(gdb->contigs,sizeof(GDB_CONTIG)*NTHREADS,"Reallocating GDB contig vector");
-  for (i = gdb->ncontig; i < NTHREADS; i++)
+  gdb->contigs = Realloc(gdb->contigs,sizeof(GDB_CONTIG)*nctg,"Reallocating GDB contig vector");
+  for (i = gdb->ncontig; i < nctg; i++)
     { gdb->contigs[i] = gdb->contigs[0];
       gdb->contigs[i].clen = KMER;
       gdb->contigs[i].boff = -1;
     }
-  gdb->seqtot += (NTHREADS-gdb->ncontig)*KMER;
+  gdb->seqtot += (nctg-gdb->ncontig)*KMER;
   if (gdb->maxctg < KMER)
     gdb->maxctg = KMER;
-  gdb->ncontig = NTHREADS;
+  gdb->ncontig = nctg;
+}
+
+//  A .gix covers max(# of contigs in its GDB, GIXmake's -T) contigs, as GIXmake pads a short
+//    GDB with fake contigs to its thread count.  FastGA pads a short GDB to its own -T, so if
+//    NTHREADS is larger than the index's contig count, the padded GDB has contigs the index
+//    (and its sort permutation) knows nothing about.  Catch this rather than crash.
+
+static void check_GIX_threads(Post_List *P, char *path, char *root)
+{ if (NTHREADS <= P->nctg)
+    return;
+
+  fprintf(stderr,"%s: -T%d is too many threads for index %s/%s.gix, which covers %d contigs.\n",
+                 Prog_Name,NTHREADS,path,root,P->nctg);
+  if (NTHREADS <= 32)   //  GIXmake accepts at most 32 threads
+    fprintf(stderr,"      Either run with -T%d or less, or rebuild the index with GIXmake -T%d\n",
+                   P->nctg,NTHREADS);
+  else if (P->nctg < 32)
+    fprintf(stderr,"      Either run with -T%d or less, or with -T32 after rebuilding with GIXmake -T32\n",
+                   P->nctg);
+  else
+    fprintf(stderr,"      Run with -T%d or less\n",P->nctg);
+  Clean_Exit(1);
 }
 
 int main(int argc, char *argv[])
@@ -4886,6 +4912,10 @@ int main(int argc, char *argv[])
       Clean_Exit(1);
     }
 
+  check_GIX_threads(P1,PATH1,ROOT1);
+  if (!SELF)
+    check_GIX_threads(P2,PATH2,ROOT2);
+
   if (P1->nels == 0)
     { NEW_GIX = 1;
       T1 = Open_Kmer_Stream(Catenate(PATH1,"/",ROOT1,".gix"),P1->pbyte+2);
@@ -4927,7 +4957,7 @@ int main(int argc, char *argv[])
 
     if (Read_GDB(gdb1,Catenate(PATH1,"/",ROOT1,GEXTN1)) < 0)
       Clean_Exit(1);
-    short_GDB_fix(gdb1);
+    short_GDB_fix(gdb1,P1->nctg);
 
     if (SELF)
       gdb2 = gdb1;
@@ -4941,7 +4971,7 @@ int main(int argc, char *argv[])
 
         if (Read_GDB(gdb2,Catenate(PATH2,"/",ROOT2,GEXTN2)) < 0)
           Clean_Exit(1);
-        short_GDB_fix(gdb2);
+        short_GDB_fix(gdb2,P2->nctg);
       }
   }
 

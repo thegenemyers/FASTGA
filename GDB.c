@@ -8,7 +8,7 @@
  *  Date   :  May 2024
  *
  ********************************************************************************************/
-/*  Last edited: Jul 25 19:12 2024 (rd109) */
+/*  Last edited: Dec 14 17:48 2026 (claude) */
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -222,7 +222,7 @@ int Get_GDB_Paths(char *source, char *target, char **spath, char **tpath, int no
   if (i == 4)
     { e = SROOT + strlen(SROOT);
       for (i = 1; i < 4; i++)
-        if (strcmp(e-suflen[i],suffix[i]) == 0)
+        if (e-suflen[i] >= SROOT && strcmp(e-suflen[i],suffix[i]) == 0)
           break;
       if (i >= 4)
         { EPRINTF("Could not find valid extension of %s",SROOT);
@@ -237,7 +237,7 @@ int Get_GDB_Paths(char *source, char *target, char **spath, char **tpath, int no
   else if (i == 0)
     { e = SROOT + strlen(SROOT);
       for (i = tmax; i >= 1; i--)
-        if (strcmp(e-suflen[i],suffix[i]) == 0 && i != 4)
+        if (e-suflen[i] >= SROOT && strcmp(e-suflen[i],suffix[i]) == 0 && i != 4)
           break;
       if (i > 0)
         { e[-suflen[i]] = '\0';
@@ -433,6 +433,8 @@ static char *read_line(void *input, int gzipd, int *plen, int nline, char *spath
       len += strlen(buffer+len);
     }
   buffer[--len] = '\0';
+  if (len > 0 && buffer[len-1] == '\r')    //  MSDOS line ending: drop the carriage return
+    buffer[--len] = '\0';
 
   if (plen != NULL)
     *plen = len;
@@ -776,6 +778,7 @@ FILE **Create_GDB(GDB *gdb, char *spath, int ftype, int bps, char *tpath, int nt
       char         *line;
       int64         bpos, mpos, mask;
       int           nin, lastn;
+      int           hline;
       int           boc, eoc, allow;
       int           s, x, m;
       uint8         byte;
@@ -829,6 +832,7 @@ FILE **Create_GDB(GDB *gdb, char *spath, int ftype, int bps, char *tpath, int nt
             }
           scaffs[nscaff].fctg = ncontig;
           scaffs[nscaff].hoff = hdrtot; 
+          hline = nline;
     
           if (hdrtot + len + 1 > hdrtop)
             { hdrtop = 1.2*(hdrtot+len+1) + 10000;
@@ -1043,11 +1047,21 @@ FILE **Create_GDB(GDB *gdb, char *spath, int ftype, int bps, char *tpath, int nt
               nmasks += 1;
               mask = -1;
             }
+          //  lastn is now the # of N's at the end of the entry: they are a final gap in the
+          //    scaffold.  If no base was seen then the entry is all N's, and the scaffold is
+          //    the empty contig added above followed by a gap of lastn.
+
           if (spos == 0)
-            { EPRINTF("Missing sequence entry at line %d in file %s",nline,spath);
-              goto error;
+            { if (lastn == 0)
+                { EPRINTF("Entry '%s' at line %d of file %s contains no sequence",
+                          headers+scaffs[nscaff].hoff,hline,spath);
+                  goto error;
+                }
+              fprintf(stderr,"%s: Warning: entry '%s' at line %d of file %s",
+                             Prog_Name,headers+scaffs[nscaff].hoff,hline,spath);
+              fprintf(stderr," contains no sequence except %d N's\n",lastn);
             }
-          scaffs[nscaff].slen = spos;
+          scaffs[nscaff].slen = spos + lastn;
           scaffs[nscaff].ectg = ncontig;
           nscaff += 1;
         }
@@ -1878,7 +1892,10 @@ char *Get_Contig_Piece(GDB *gdb, int i, int beg, int end, int stype, char *buffe
   bbeg = beg/4;
   off  = c[i].boff + bbeg;
   len  = end - beg;
-  clen = ((end-1)/4+1) - bbeg;
+  if (len > 0)
+    clen = ((end-1)/4+1) - bbeg;
+  else                        //  nothing to fetch for an empty piece (e.g. a 0-length contig)
+    clen = 0;
 
   if (gdb->seqstate != EXTERNAL)
     { if (gdb->seqstate == COMPRESSED)

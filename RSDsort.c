@@ -338,9 +338,9 @@ int rmsd_sort(uint8 *array, int64 nelem, int rsize, int ksize,
             off = sum;
           }
       }
-  for (x = n; x < nthreads; x++)
-    { parms[n].beg = parms[n].end = parms[x-1].end;
-      parms[n].off = asize;
+  for (x = n; x < nthreads; x++)     //  unused threads get an empty range (all of them if no data)
+    { parms[x].beg = parms[x].end = nparts;
+      parms[x].off = asize;
     }
   nthreads = n;
 

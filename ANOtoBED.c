@@ -112,7 +112,7 @@ int main(int argc, char *argv[])
     int          *moff;
     char         *hdr, *h;
     char          date[20];
-    int           c, m, t, k;
+    int           c, m, t, k, e;
     int64         base;
     time_t        now;
 
@@ -144,9 +144,10 @@ int main(int argc, char *argv[])
               fprintf(output,"\t%d\t-\n",mask[m].score);
             else
               fprintf(output,"\t%d\t+\n",mask[m].score);
-            if (mask[m].parse < mask[m+1].parse)
+            if (mask[m].npar > 0)
               { fprintf(output,"# Parse:");
-                for (k = mask[m].parse; k < mask[m+1].parse; k++)
+                e = mask[m].parse + mask[m].npar;
+                for (k = mask[m].parse; k < e; k++)
                   fprintf(output," %d",points[k]);
                 fprintf(output,"\n");
               }

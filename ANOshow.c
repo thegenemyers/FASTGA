@@ -67,9 +67,9 @@ static void reverse_print(int n, int fst, int lst, int64 off)
       if (MASK[m].score > 0)
         printf(" score = %d",MASK[m].score);
       printf("\n");
-      if (MASK[m].parse < MASK[m+1].parse)
+      if (MASK[m].npar > 0)
         { printf("  Parse: ");
-          for (k = MASK[m+1].parse-1; k >= MASK[m].parse; k--)
+          for (k = MASK[m].parse+MASK[m].npar-1; k >= MASK[m].parse; k--)
             if (POINTS[k] > fst || POINTS[k] < lst)
               printf(" %d",POINTS[k]);
           printf("\n");
@@ -100,9 +100,9 @@ static void forward_print(int n, int fst, int lst, int64 off)
       if (MASK[m].score > 0)
         printf(" score = %d",MASK[m].score);
       printf("\n");
-      if (MASK[m].parse < MASK[m+1].parse)
+      if (MASK[m].npar > 0)
         { printf("  Parse: ");
-          for (k = MASK[m].parse; k < MASK[m+1].parse; k++)
+          for (k = MASK[m].parse; k < MASK[m].parse+MASK[m].npar; k++)
             if (POINTS[k] > fst || POINTS[k] < lst)
               printf(" %d",POINTS[k]);
           printf("\n");

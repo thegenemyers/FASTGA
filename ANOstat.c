@@ -173,7 +173,7 @@ int main(int argc, char *argv[])
             numori += m->orient;
             numlab += (m->label != NULL);
             numscr += (m->score > 0);
-            numpar += (m[1].parse > m->parse);
+            numpar += (m->npar > 0);
           }
         covered[ncov++] = e-b;
         totcov += e-b;

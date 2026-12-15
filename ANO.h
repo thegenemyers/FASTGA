@@ -28,7 +28,8 @@ typedef struct
     int    orient;  //  orientation of interval: + = 0, - = 1
     int    score;   //  score of anotation, 0 => none
     char  *label;   //  NULL if none
-    int    parse;   //  points[masks[m].parse,masks[m+1].parse) are the parse points for anno. m
+    int    parse;   //  points[masks[m].parse,masks[m].parse+masks[m].npar) are the parse points for anno.
+    int    npar;    //  # of parse points, 0 => none; points are in file order rather than mask order
   } ANO_PAIR;
 
 typedef struct _ANO

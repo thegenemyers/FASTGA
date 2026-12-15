@@ -396,6 +396,7 @@ int Read_ANO(ANO *ano, char *path, GDB *gdb)
             mask[idx].label = NULL;
             mask[idx].score = 0;
             mask[idx].parse = ptop;
+            mask[idx].npar  = 0;
             idx += 1;
             count[scf] = idx;
             break;
@@ -417,8 +418,9 @@ int Read_ANO(ANO *ano, char *path, GDB *gdb)
             len = oneLen(of2);
             for (j = 0; j < len; j++)
               points[ptop++] = list[j];
-            if (len > maxpar)
-              maxpar = len;
+            mask[idx-1].npar += len;
+            if (mask[idx-1].npar > maxpar)
+              maxpar = mask[idx-1].npar;
             break;
           default:
             printf("Should not happen %c(%d)\n",of2->lineType,of2->lineType);
@@ -426,6 +428,7 @@ int Read_ANO(ANO *ano, char *path, GDB *gdb)
         }
       while (oneReadLine(of2));
       mask[idx].parse = ptop;
+      mask[idx].npar  = 0;
     }
 
     //  sort ANO intervals for each scaffold if not already sorted
@@ -613,7 +616,7 @@ int Write_ANO(ANO *ano, char *tpath)
                 oneWriteLine(of,'X',0,NULL);
               }
 
-            len = mask[j+1].parse - mask[j].parse;
+            len = mask[j].npar;
             if (len > 0)
               { point = ano->points+mask[j].parse;
                 for (k = 0; k < len; k++)
@@ -622,6 +625,7 @@ int Write_ANO(ANO *ano, char *tpath)
               }
           }
       }
+
     free(plist);
   }
 
@@ -868,6 +872,7 @@ int ANO_Union(ANO *tano,int nway, ANO **sanos)
                 masks[mcur].beg    = pair->beg;
                 masks[mcur].label  = NULL;
                 masks[mcur].parse  = 0;
+                masks[mcur].npar   = 0;
                 masks[mcur].orient = 0;
                 masks[mcur].score  = 0;
                 end = pair->end;

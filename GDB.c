@@ -726,6 +726,7 @@ FILE **Create_GDB(GDB *gdb, char *spath, int ftype, int bps, char *tpath, int nt
                 masks[nmasks].label  = NULL;
                 masks[nmasks].score  = 0;
                 masks[nmasks].parse  = 0;
+                masks[nmasks].npar   = 0;
                 nmasks += 1;
               }
             break;
@@ -928,6 +929,7 @@ FILE **Create_GDB(GDB *gdb, char *spath, int ftype, int bps, char *tpath, int nt
                               masks[nmasks].label  = NULL; 
                               masks[nmasks].score  = 0;
                               masks[nmasks].parse  = 0;
+                              masks[nmasks].npar   = 0;
                               nmasks += 1;
                               mask = -1;
                             }
@@ -1007,6 +1009,7 @@ FILE **Create_GDB(GDB *gdb, char *spath, int ftype, int bps, char *tpath, int nt
                               masks[nmasks].label  = NULL; 
                               masks[nmasks].score  = 0;
                               masks[nmasks].parse  = 0;
+                              masks[nmasks].npar   = 0;
                               nmasks += 1;
                               mask = -1;
                             }
@@ -1044,6 +1047,7 @@ FILE **Create_GDB(GDB *gdb, char *spath, int ftype, int bps, char *tpath, int nt
               masks[nmasks].label  = NULL; 
               masks[nmasks].score  = 0;
               masks[nmasks].parse  = 0;
+              masks[nmasks].npar   = 0;
               nmasks += 1;
               mask = -1;
             }
@@ -1110,19 +1114,16 @@ FILE **Create_GDB(GDB *gdb, char *spath, int ftype, int bps, char *tpath, int nt
   if (ano != NULL)
     { ano->nints = nmasks;
       if (nmasks > 0)
-        { int i, maxpar = 0;
-          for (i = 1; i < ncontig; i++)
-            if (moff[i] - moff[i-1] > maxpar)
-              maxpar = moff[i] - moff[i-1];
-
-          ano->nprov   = 0;
+        { ano->nprov   = 0;
           ano->prov    = NULL;
           ano->gdb     = gdb;
           ano->shared  = 1;
           ano->moff    = moff;
           masks        = realloc(masks,(nmasks+1)*sizeof(ANO_PAIR));
+          masks[nmasks].parse = 0;
+          masks[nmasks].npar  = 0;
           ano->masks   = masks;
-          ano->maxpar  = maxpar;
+          ano->maxpar  = 0;
           ano->labels  = NULL;
           ano->maxlab  = 0;
           ano->points  = NULL;
